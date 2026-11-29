@@ -14,6 +14,7 @@ import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 
 // Dashboard Pages
+import ChurchDashboard from './pages/ChurchDashboard'
 import Settings from './pages/Settings'
 import Users from './pages/settings/Users'
 import Help from './pages/Help'
@@ -34,7 +35,6 @@ import Members from './pages/Members'
 
 // SOLAR Framework Pages
 import { 
-  SOLARDashboard, 
   SOLARAssessment,
   SpiritualVitality,
   OrganisationalGovernance,
@@ -108,14 +108,14 @@ function App() {
       <Route element={
         <ProtectedRoute><DashboardLayout /></ProtectedRoute>
       }>
-        <Route path="/dashboard" element={<FinancialDashboard />} />
+        <Route path="/dashboard" element={<ChurchDashboard />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/settings/users" element={<Users />} />
         <Route path="/help" element={<Help />} />
         
         {/* SOLAR Framework - Main Routes */}
-        <Route path="/solar" element={<SOLARDashboard />} />
-        <Route path="/solar/dashboard" element={<SOLARDashboard />} />
+        <Route path="/solar" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/solar/dashboard" element={<Navigate to="/dashboard" replace />} />
         <Route path="/solar/assessment" element={<SOLARAssessment />} />
         <Route path="/solar/assessment/:id" element={<SOLARAssessment />} />
         
@@ -139,7 +139,7 @@ function App() {
         {/* R - Resources (includes Finance) */}
         <Route path="/solar/resources" element={<Resources />} />
         <Route path="/solar/resources/financial" element={<FinancialDashboard />} />
-        <Route path="/solar/resources/financial/dashboard" element={<FinancialDashboard />} />
+        <Route path="/solar/resources/financial/dashboard" element={<Navigate to="/solar/resources/financial" replace />} />
         <Route path="/solar/resources/financial/income" element={<Income />} />
         <Route path="/solar/resources/financial/expenses" element={<Expenses />} />
         <Route path="/solar/resources/financial/budget" element={<Budget />} />

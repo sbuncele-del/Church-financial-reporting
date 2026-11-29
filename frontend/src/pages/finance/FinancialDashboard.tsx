@@ -96,7 +96,7 @@ export default function FinancialDashboard() {
 
   return (
     <div className={workspaceClass}>
-      <FinanceHeader title="Financial overview" description="See the position across recorded income, expenses and budgets."
+      <FinanceHeader title="Financial Overview" description="See the position across recorded income, expenses and budgets."
         actions={<div className="flex flex-wrap gap-2">
           <Link to="/solar/resources/financial/income" className={heroActionClass}>
             <PlusIcon className="h-4 w-4" aria-hidden="true" /> Open income
