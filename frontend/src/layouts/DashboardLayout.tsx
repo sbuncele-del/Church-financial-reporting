@@ -1,274 +1,158 @@
 import { useState } from 'react';
-import { Outlet, NavLink, useNavigate } from 'react-router-dom';
+import { Dialog } from '@headlessui/react';
+import { Outlet, NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import {
-  HomeIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-  ChartBarIcon,
-  Cog6ToothIcon,
-  ArrowRightOnRectangleIcon,
-  Bars3Icon,
-  XMarkIcon,
-  ChevronDownIcon,
-  CurrencyDollarIcon,
-  DocumentChartBarIcon,
-  BuildingLibraryIcon,
-  GlobeAltIcon,
-  UsersIcon,
-  QuestionMarkCircleIcon,
+  HomeIcon, ArrowTrendingUpIcon, ArrowTrendingDownIcon, ChartBarIcon, Cog6ToothIcon,
+  ArrowRightOnRectangleIcon, Bars3Icon, XMarkIcon, ChevronDownIcon, CurrencyDollarIcon,
+  DocumentChartBarIcon, GlobeAltIcon, BuildingLibraryIcon, UsersIcon, QuestionMarkCircleIcon, Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 
-const navigation = [
-  { name: 'Dashboard', href: '/dashboard', icon: HomeIcon },
-  {
-    name: 'Financial Health',
-    icon: CurrencyDollarIcon,
-    color: 'amber',
-    children: [
-      { name: 'Income', href: '/solar/resources/financial/income', icon: ArrowTrendingUpIcon },
-      { name: 'Expenses', href: '/solar/resources/financial/expenses', icon: ArrowTrendingDownIcon },
-      { name: 'Budget', href: '/solar/resources/financial/budget', icon: ChartBarIcon },
-      { name: 'Reports', href: '/solar/resources/financial/reports', icon: DocumentChartBarIcon },
-    ],
-  },
+const FINANCIAL_PATH = '/solar/resources/financial';
+const FINANCE_LINKS = [
+  { name: 'Financial Overview', href: FINANCIAL_PATH, icon: Squares2X2Icon },
+  { name: 'Income', href: FINANCIAL_PATH + '/income', icon: ArrowTrendingUpIcon },
+  { name: 'Expenses', href: FINANCIAL_PATH + '/expenses', icon: ArrowTrendingDownIcon },
+  { name: 'Budget', href: FINANCIAL_PATH + '/budget', icon: ChartBarIcon },
+  { name: 'Reports', href: FINANCIAL_PATH + '/reports', icon: DocumentChartBarIcon },
+];
+const ADMIN_LINKS = [
   { name: 'Users', href: '/settings/users', icon: UsersIcon, adminOnly: true },
   { name: 'Settings', href: '/settings', icon: Cog6ToothIcon },
   { name: 'Help & Guide', href: '/help', icon: QuestionMarkCircleIcon },
 ];
+const LINK = 'group flex min-h-10 items-center gap-2.5 rounded-lg border-l-2 px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600';
+const LINK_ACTIVE = 'border-amber-500 bg-amber-50 font-semibold text-slate-950';
+const LINK_IDLE = 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-slate-950';
 
-const platformNavigation = [
-  { name: "Platform Overview", href: '/platform', icon: GlobeAltIcon },
-  { name: "All Organisations", href: '/platform', icon: BuildingLibraryIcon },
-];
+function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
+  onNavigate: () => void; onSignOut: () => void; onClose?: () => void;
+}) {
+  const { user } = useAuthStore();
+  const { pathname } = useLocation();
+  const isSuperAdmin = user?.role === 'super_admin';
+  const [financeOpen, setFinanceOpen] = useState(true);
+  const isFinance = pathname === FINANCIAL_PATH || pathname.startsWith(FINANCIAL_PATH + '/');
+
+  return (
+    <>
+      <div className="flex min-h-20 shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <img src="/favicon.svg" className="h-10 w-10 shrink-0" alt="" />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-slate-950">Church Excellence</p>
+            <p className="truncate text-xs text-slate-600">{isSuperAdmin ? "God's Eye Platform" : user?.church_name}</p>
+          </div>
+        </div>
+        {onClose && <button type="button" aria-label="Close navigation" onClick={onClose}
+          className="rounded-lg p-2 text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-amber-600">
+          <XMarkIcon className="h-5 w-5" aria-hidden="true" />
+        </button>}
+      </div>
+
+      <nav aria-label={isSuperAdmin ? 'Platform navigation' : 'Church navigation'} className="min-h-0 flex-1 overflow-y-auto p-3">
+        {isSuperAdmin ? (
+          <>
+            <NavLink to="/platform" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <GlobeAltIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Platform Overview
+            </NavLink>
+            <Link to="/platform" onClick={onNavigate} className={`${LINK} ${LINK_IDLE}`}>
+              <BuildingLibraryIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> All Organisations
+            </Link>
+          </>
+        ) : (
+          <>
+            <NavLink to="/dashboard" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <HomeIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Church Dashboard
+            </NavLink>
+            <div className="mt-2">
+              <button type="button" aria-expanded={financeOpen} onClick={() => setFinanceOpen(open => !open)}
+                className={`${LINK} w-full text-left ${isFinance ? 'border-transparent bg-slate-100 text-slate-950' : LINK_IDLE}`}>
+                <CurrencyDollarIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span className="flex-1">Financial Health</span>
+                <ChevronDownIcon className={`h-4 w-4 shrink-0 transition-transform ${financeOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+              {financeOpen && (
+                <div className="ml-5 mt-1 space-y-0.5 border-l border-slate-200 pl-2">
+                  {FINANCE_LINKS.map(({ name, href, icon: Icon }) => (
+                    <NavLink key={href} to={href} end onClick={onNavigate}
+                      className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" /> {name}
+                    </NavLink>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="mt-5 border-t border-slate-200 pt-4">
+              <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
+              {ADMIN_LINKS.filter(item => !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (
+                <NavLink key={href} to={href} end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+                  <Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> {name}
+                </NavLink>
+              ))}
+            </div>
+          </>
+        )}
+      </nav>
+
+      <div className="shrink-0 border-t border-slate-200 p-3">
+        <div className="flex items-center gap-2.5 rounded-xl bg-slate-100/75 p-2.5">
+          <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-slate-900 text-xs font-semibold text-white">
+            {user?.first_name?.[0]}{user?.last_name?.[0]}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold text-slate-950">{user?.first_name} {user?.last_name}</p>
+            <p className="truncate text-xs text-slate-600">{user?.email}</p>
+          </div>
+          <button type="button" onClick={onSignOut} aria-label="Sign out" title="Sign out"
+            className="rounded-lg p-2 text-slate-700 hover:bg-white hover:text-rose-700 focus-visible:outline focus-visible:outline-amber-600">
+            <ArrowRightOnRectangleIcon className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
 
 export default function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({
-    'Financial Health': true,
-  });
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
-  const isSuperAdmin = user?.role === 'super_admin';
-
-  const toggleMenu = (menuName: string) => {
-    setExpandedMenus(prev => ({
-      ...prev,
-      [menuName]: !prev[menuName]
-    }));
-  };
-
+  const closeSidebar = () => setSidebarOpen(false);
   const handleLogout = () => {
+    closeSidebar();
     logout();
     navigate('/login');
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Mobile sidebar backdrop */}
-      {sidebarOpen && (
-        <div 
-          className="fixed inset-0 bg-black/50 z-40 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
-      {/* Sidebar */}
-      <aside className={`
-        fixed top-0 left-0 z-50 h-full w-64 bg-white border-r border-gray-200 
-        transform transition-transform duration-200 ease-in-out
-        ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
-        lg:translate-x-0
-      `}>
-        {/* Logo */}
-        <div className="h-16 flex items-center justify-between px-4 border-b border-gray-200">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg flex items-center justify-center overflow-hidden bg-[#0f172a]">
-              <svg viewBox="0 0 64 64" className="w-10 h-10">
-                <defs>
-                  <linearGradient id="favbg" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#0f172a"/>
-                    <stop offset="100%" stopColor="#1e3a8a"/>
-                  </linearGradient>
-                </defs>
-                <rect width="64" height="64" rx="14" fill="url(#favbg)"/>
-                <polygon points="32,9 21,25 32,25" fill="#f59e0b"/>
-                <polygon points="32,9 32,25 43,25" fill="#d4af37"/>
-                <polygon points="21,25 32,25 32,56" fill="#d4af37"/>
-                <polygon points="32,25 43,25 32,56" fill="#b45309"/>
-                <line x1="21" y1="25" x2="43" y2="25" stroke="#fef9ee" strokeWidth="1.2" strokeOpacity="0.8"/>
-              </svg>
-            </div>
-            <div>
-              <span className="font-semibold text-gray-900 text-sm leading-tight block">Church Excellence</span>
-              {!isSuperAdmin && user?.church_name && (
-                <span className="text-xs text-gray-400 leading-tight block truncate max-w-[140px]">{user.church_name}</span>
-              )}
-              {isSuperAdmin && (
-                <span className="text-xs text-indigo-500 leading-tight block">God's Eye Platform</span>
-              )}
-            </div>
-          </div>
-          <button 
-            className="lg:hidden p-2 rounded-lg hover:bg-gray-100"
-            onClick={() => setSidebarOpen(false)}
-          >
-            <XMarkIcon className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Navigation */}
-        <nav className="p-4 space-y-1 overflow-y-auto max-h-[calc(100vh-180px)]">
-          {isSuperAdmin ? (
-            // Platform / God's Eye nav for super admin
-            <>
-              <div className="px-3 py-1.5 mb-2">
-                <span className="text-xs font-semibold text-indigo-500 uppercase tracking-widest">
-                  God's Eye Platform
-                </span>
-              </div>
-              {platformNavigation.map((item) => (
-                <NavLink
-                  key={item.name}
-                  to={item.href}
-                  end
-                  className={({ isActive }) =>
-                    `sidebar-link ${isActive ? 'active' : ''}`
-                  }
-                  onClick={() => setSidebarOpen(false)}
-                >
-                  <item.icon className="w-5 h-5" />
-                  {item.name}
-                </NavLink>
-              ))}
-            </>
-          ) : (
-            // Standard church user nav
-            navigation.filter((item: any) => !item.adminOnly || user?.role === 'admin').map((item) => (
-              item.children ? (
-                <div key={item.name}>
-                  <button
-                    onClick={() => toggleMenu(item.name)}
-                    aria-expanded={Boolean(expandedMenus[item.name])}
-                    className="w-full sidebar-link justify-between"
-                  >
-                    <div className="flex items-center gap-3">
-                      <item.icon className="w-5 h-5" />
-                      <span className="text-sm">{item.name}</span>
-                    </div>
-                    <ChevronDownIcon className={`w-4 h-4 transition-transform ${expandedMenus[item.name] ? 'rotate-180' : ''}`} />
-                  </button>
-                  {expandedMenus[item.name] && (
-                    <div className="ml-4 mt-1 space-y-1 border-l-2 border-gray-100 pl-2">
-                      {item.children.map((child: any) => (
-                        child.isSubMenu ? (
-                          <div key={child.name}>
-                            <button
-                              onClick={() => toggleMenu(child.name)}
-                              className="w-full sidebar-link justify-between text-xs py-1.5"
-                            >
-                              <span className="font-medium text-gray-700">📊 {child.name}</span>
-                              <ChevronDownIcon className={`w-3 h-3 transition-transform ${expandedMenus[child.name] ? 'rotate-180' : ''}`} />
-                            </button>
-                            {expandedMenus[child.name] && (
-                              <div className="ml-3 mt-1 space-y-1 border-l border-gray-200 pl-2">
-                                {child.children.map((subChild: any) => (
-                                  <NavLink
-                                    key={subChild.name}
-                                    to={subChild.href}
-                                    className={({ isActive }) =>
-                                      `sidebar-link text-xs py-1.5 ${isActive ? 'active' : ''}`
-                                    }
-                                    onClick={() => setSidebarOpen(false)}
-                                  >
-                                    <subChild.icon className="w-3.5 h-3.5" />
-                                    {subChild.name}
-                                  </NavLink>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <NavLink
-                            key={child.name}
-                            to={child.href}
-                            className={({ isActive }) =>
-                              `sidebar-link text-xs py-1.5 ${isActive ? 'active' : ''}`
-                            }
-                            onClick={() => setSidebarOpen(false)}
-                          >
-                            <child.icon className="w-4 h-4" />
-                            {child.name}
-                          </NavLink>
-                        )
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <NavLink
-                  key={item.name}
-                  to={item.href}
-                  className={({ isActive }) =>
-                    `sidebar-link ${isActive ? 'active' : ''}`
-                  }
-                  onClick={() => setSidebarOpen(false)}
-                >
-                  <item.icon className="w-5 h-5" />
-                  {item.name}
-                </NavLink>
-              )
-            ))
-          )}
-        </nav>
-
-        {/* User section at bottom */}
-        <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-gray-200">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="w-10 h-10 bg-primary-100 rounded-full flex items-center justify-center">
-              <span className="text-primary-700 font-medium">
-                {user?.first_name?.[0]}{user?.last_name?.[0]}
-              </span>
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-900 truncate">
-                {user?.first_name} {user?.last_name}
-              </p>
-              <p className="text-xs text-gray-500 truncate">{user?.email}</p>
-            </div>
-          </div>
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-          >
-            <ArrowRightOnRectangleIcon className="w-4 h-4" />
-            Sign Out
-          </button>
-        </div>
+    <div className="min-h-screen bg-slate-50">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-slate-200 bg-white lg:flex print:hidden">
+        <WorkspaceSidebar onNavigate={closeSidebar} onSignOut={handleLogout} />
       </aside>
 
-      {/* Main content */}
-      <div className="lg:pl-64">
-        {/* Top header */}
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-gray-200 flex items-center px-4 lg:px-8">
-          <button
-            className="lg:hidden p-2 rounded-lg hover:bg-gray-100 mr-4"
-            onClick={() => setSidebarOpen(true)}
-          >
-            <Bars3Icon className="w-6 h-6" />
-          </button>
-          
-          <div className="flex-1">
-            {/* Can add breadcrumbs or page title here */}
-          </div>
+      <Dialog open={sidebarOpen} onClose={closeSidebar} className="relative z-50 lg:hidden">
+        <div className="fixed inset-0 bg-slate-950/50" aria-hidden="true" />
+        <Dialog.Panel as="aside" className="fixed inset-y-0 left-0 flex w-[min(18rem,92vw)] flex-col bg-white shadow-xl">
+          <Dialog.Title className="sr-only">Workspace navigation</Dialog.Title>
+          <WorkspaceSidebar onNavigate={closeSidebar} onSignOut={handleLogout} onClose={closeSidebar} />
+        </Dialog.Panel>
+      </Dialog>
 
-          {/* Header right side */}
-          <div className="flex items-center gap-4">
-            <span className="badge badge-info capitalize">{user?.role?.replace('_', ' ')}</span>
-          </div>
+      <div className="lg:pl-64 print:!pl-0">
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-slate-200 bg-white px-4 text-slate-800 lg:px-8 print:hidden">
+          <button type="button" aria-label="Open navigation" onClick={() => setSidebarOpen(true)}
+            className="rounded-lg p-2 hover:bg-slate-100 focus-visible:outline focus-visible:outline-amber-600 lg:hidden">
+            <Bars3Icon className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+            {user?.role === 'super_admin' ? 'Platform administration' : user?.church_name || 'Church Excellence'}
+          </p>
+          {user?.role && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium capitalize">
+            {user.role.replace(/_/g, ' ')}
+          </span>}
         </header>
 
-        {/* Page content */}
         <main className="p-4 lg:p-8">
           <Outlet />
         </main>
