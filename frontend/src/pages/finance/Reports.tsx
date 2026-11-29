@@ -1,557 +1,375 @@
-import { useState, useEffect, useRef } from 'react';
-import { format, startOfYear, endOfYear, startOfMonth, endOfMonth, startOfWeek, endOfWeek, subWeeks, subMonths } from 'date-fns';
+import { useEffect, useState } from 'react';
+import { Menu } from '@headlessui/react';
+import {
+  endOfMonth, endOfWeek, endOfYear, format, parseISO,
+  startOfMonth, startOfWeek, startOfYear, subMonths, subWeeks,
+} from 'date-fns';
 import toast from 'react-hot-toast';
 import {
-  DocumentArrowDownIcon,
-  ChartBarIcon,
-  CalendarIcon,
-  DocumentTextIcon,
-  CalendarDaysIcon,
-  ClockIcon,
-  PrinterIcon,
-  TableCellsIcon,
+  ArrowDownLeftIcon, ArrowDownTrayIcon, ArrowUpRightIcon, CalendarDaysIcon,
+  ChartBarIcon, ChevronDownIcon, DocumentTextIcon, PrinterIcon,
+  Squares2X2Icon, WalletIcon,
 } from '@heroicons/react/24/outline';
 import { reportsService } from '../../services/financeService';
 import { formatCurrency } from '../../utils/currency';
 import { downloadReportPDF, downloadReportExcel } from '../../utils/reportExports';
 
-type ReportType = 'income-statement' | 'monthly-comparison' | 'weekly-report' | 'category-breakdown';
+const REPORTS = [
+  { id: 'income-statement', name: 'Income Statement', icon: DocumentTextIcon },
+  { id: 'weekly-report', name: 'Weekly Report', icon: CalendarDaysIcon },
+  { id: 'monthly-comparison', name: 'Monthly Comparison', icon: ChartBarIcon },
+  { id: 'category-breakdown', name: 'Category Breakdown', icon: Squares2X2Icon },
+] as const;
+
+type ReportType = (typeof REPORTS)[number]['id'];
+type Category = { category: string; amount: number };
+type Month = { month: number | string; month_name?: string; income: number; expenses: number; net: number };
+type Totals = { income: number; expenses: number; net: number };
+type ReportData = {
+  report_type: string;
+  generated_at?: string;
+  period?: { start?: string; end?: string; start_date?: string; end_date?: string };
+  income?: Category[];
+  expenses?: Category[];
+  summary?: { total_income: number; total_expenses: number; net_income: number };
+  months?: Month[];
+  totals?: Totals;
+};
+type ReportResult = { key: string; data: ReportData | null };
+
+const SUNDAY = { weekStartsOn: 0 } as const;
+const dateValue = (date: Date) => format(date, 'yyyy-MM-dd');
+const PRESETS = [
+  { label: 'This week', getRange: (now: Date) => [startOfWeek(now, SUNDAY), endOfWeek(now, SUNDAY)] },
+  { label: 'Last week', getRange: (now: Date) => [startOfWeek(subWeeks(now, 1), SUNDAY), endOfWeek(subWeeks(now, 1), SUNDAY)] },
+  { label: 'This month', getRange: (now: Date) => [startOfMonth(now), endOfMonth(now)] },
+  { label: 'Last month', getRange: (now: Date) => [startOfMonth(subMonths(now, 1)), endOfMonth(subMonths(now, 1))] },
+  { label: 'This year', getRange: (now: Date) => [startOfYear(now), endOfYear(now)] },
+];
+const CONTROL = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600';
+const SECTION = 'rounded-2xl border border-slate-200 bg-white';
+
+function CategoryPanel({ title, items, total, expense = false }: {
+  title: string; items: Category[]; total: number; expense?: boolean;
+}) {
+  return (
+    <section className={`${SECTION} p-4 sm:p-6`}>
+      <h3 className="text-base font-semibold text-slate-900">{title}</h3>
+      {items.length === 0 ? (
+        <p className="mt-4 rounded-lg bg-slate-50 px-4 py-5 text-sm text-slate-600">
+          No {expense ? 'expenses' : 'income'} recorded for this period.
+        </p>
+      ) : (
+        <ul className="mt-2 divide-y divide-slate-100">
+          {[...items].sort((a, b) => b.amount - a.amount).map(({ category, amount }) => {
+            const share = total > 0 && amount >= 0 ? (amount / total) * 100 : null;
+            return (
+              <li key={category} className="py-3 print:break-inside-avoid">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
+                  <span className="min-w-0 break-words text-slate-700">{category}</span>
+                  <span className="font-semibold tabular-nums text-slate-950">{formatCurrency(amount)}</span>
+                </div>
+                {share !== null && (
+                  <div className="mt-2 flex items-center gap-3">
+                    <div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                      <div className={`h-full rounded-full ${expense ? 'bg-rose-500' : 'bg-teal-600'}`}
+                        style={{ width: `${Math.min(100, share)}%` }} />
+                    </div>
+                    <span className="text-xs tabular-nums text-slate-600" aria-label={`${share.toFixed(1)}% of total ${expense ? 'expenses' : 'income'}`}>
+                      {share.toFixed(1)}%
+                    </span>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 export default function ReportsPage() {
   const [selectedReport, setSelectedReport] = useState<ReportType>('income-statement');
-  const [reportData, setReportData] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-  const genRef = useRef(0);
-  
-  // Date filters
-  const [startDate, setStartDate] = useState(format(startOfMonth(new Date()), 'yyyy-MM-dd'));
-  const [endDate, setEndDate] = useState(format(endOfMonth(new Date()), 'yyyy-MM-dd'));
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [selectedWeek, setSelectedWeek] = useState(format(startOfWeek(new Date(), { weekStartsOn: 0 }), 'yyyy-MM-dd'));
+  const [result, setResult] = useState<ReportResult | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [startDate, setStartDate] = useState(() => dateValue(startOfMonth(new Date())));
+  const [endDate, setEndDate] = useState(() => dateValue(endOfMonth(new Date())));
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [selectedWeek, setSelectedWeek] = useState(() => dateValue(startOfWeek(new Date(), SUNDAY)));
 
-  // Auto-load report on mount and when filters change
+  const isMonthly = selectedReport === 'monthly-comparison';
+  const isWeekly = selectedReport === 'weekly-report';
+  const today = new Date();
+  const periodStart = isMonthly ? `${year}-01-01` : isWeekly ? selectedWeek : startDate;
+  const periodEnd = isMonthly ? `${year}-12-31` : isWeekly
+    ? dateValue(endOfWeek(parseISO(selectedWeek), SUNDAY))
+    : endDate;
+  const validPeriod = Boolean(periodStart && periodEnd && periodStart <= periodEnd);
+  const periodLabel = isMonthly ? String(year) : validPeriod
+    ? `${format(parseISO(periodStart), 'd MMM yyyy')} – ${format(parseISO(periodEnd), 'd MMM yyyy')}`
+    : '';
+  const activeReport = REPORTS.find(report => report.id === selectedReport)!;
+  const reportKey = `${selectedReport}:${periodStart}:${periodEnd}:${retry}`;
+  const currentResult = validPeriod && result?.key === reportKey ? result : null;
+  const reportData = currentResult?.data;
+  const loading = validPeriod && !currentResult;
+  const totals = isMonthly ? reportData?.totals : {
+    income: reportData?.summary?.total_income ?? 0,
+    expenses: reportData?.summary?.total_expenses ?? 0,
+    net: reportData?.summary?.net_income ?? 0,
+  };
+
   useEffect(() => {
-    generateReport();
-  }, [selectedReport, startDate, endDate, year, selectedWeek]);
+    if (!validPeriod) return;
+    let cancelled = false;
+    const request = isMonthly
+      ? reportsService.getMonthlyComparison(year)
+      : reportsService.getIncomeStatement(periodStart, periodEnd);
+    request.then((data: ReportData) => {
+      if (cancelled) return;
+      const reportType = isWeekly ? 'Weekly Financial Report'
+        : selectedReport === 'category-breakdown' ? 'Category Breakdown Report' : data.report_type;
+      setResult({ key: reportKey, data: { ...data, report_type: reportType } });
+    }).catch(() => {
+      if (!cancelled) setResult({ key: reportKey, data: null });
+    });
+    return () => { cancelled = true; };
+  }, [isMonthly, isWeekly, periodEnd, periodStart, reportKey, selectedReport, validPeriod, year]);
 
-  const reports = [
-    {
-      id: 'weekly-report' as ReportType,
-      name: 'Weekly Report',
-      description: 'Sunday-to-Saturday financial summary',
-      icon: CalendarDaysIcon,
-    },
-    {
-      id: 'income-statement' as ReportType,
-      name: 'Income Statement',
-      description: 'View income vs expenses for a period',
-      icon: DocumentTextIcon,
-    },
-    {
-      id: 'monthly-comparison' as ReportType,
-      name: 'Monthly Comparison',
-      description: 'Compare monthly financials for a year',
-      icon: ChartBarIcon,
-    },
-    {
-      id: 'category-breakdown' as ReportType,
-      name: 'Category Breakdown',
-      description: 'Detailed breakdown by category',
-      icon: ClockIcon,
-    },
-  ];
-
-  const generateReport = async () => {
-    const gen = ++genRef.current;
-    setLoading(true);
+  const download = async (kind: 'pdf' | 'excel' | 'csv') => {
+    if (!reportData || exporting) return;
+    setExporting(true);
     try {
-      let data;
-      const reportType = selectedReport;
-      switch (reportType) {
-        case 'weekly-report': {
-          const weekStart = selectedWeek;
-          const weekEnd = format(endOfWeek(new Date(selectedWeek), { weekStartsOn: 0 }), 'yyyy-MM-dd');
-          data = await reportsService.getIncomeStatement(weekStart, weekEnd);
-          data.report_type = 'Weekly Financial Report';
-          data.period = { start: weekStart, end: weekEnd };
-          break;
-        }
-        case 'income-statement':
-          data = await reportsService.getIncomeStatement(startDate, endDate);
-          break;
-        case 'monthly-comparison':
-          data = await reportsService.getMonthlyComparison(year);
-          break;
-        case 'category-breakdown':
-          data = await reportsService.getIncomeStatement(startDate, endDate);
-          data.report_type = 'Category Breakdown Report';
-          break;
-        default:
-          return;
+      if (kind === 'pdf') await downloadReportPDF(reportData, selectedReport, periodLabel, year);
+      if (kind === 'excel') downloadReportExcel(reportData, selectedReport, periodLabel, year);
+      if (kind === 'csv') {
+        const blob = await reportsService.exportTransactions(periodStart, periodEnd, 'all');
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `transactions_${periodStart}_${periodEnd}.csv`;
+        link.click();
+        window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
       }
-      // Discard stale responses — only apply the most recent request
-      if (gen !== genRef.current) return;
-      setReportData(data);
-      toast.success('Report generated');
-    } catch (error) {
-      if (gen === genRef.current) toast.error('Failed to generate report');
-    } finally {
-      if (gen === genRef.current) setLoading(false);
-    }
-  };
-
-  const printReport = () => {
-    window.print();
-  };
-
-  const getPeriodLabel = () => {
-    if (selectedReport === 'monthly-comparison') return `Year ${year}`;
-    if (selectedReport === 'weekly-report') return `Week of ${selectedWeek}`;
-    return `${startDate} to ${endDate}`;
-  };
-
-  const handleExportPDF = async () => {
-    if (!reportData) return toast.error('Generate a report first');
-    try {
-      await downloadReportPDF(reportData, selectedReport, getPeriodLabel(), year);
-      toast.success('PDF downloaded');
-    } catch {
-      toast.error('Failed to generate PDF');
-    }
-  };
-
-  const handleExportExcel = () => {
-    if (!reportData) return toast.error('Generate a report first');
-    try {
-      downloadReportExcel(reportData, selectedReport, getPeriodLabel(), year);
-      toast.success('Excel file downloaded');
-    } catch {
-      toast.error('Failed to generate Excel file');
-    }
-  };
-
-  const exportToCSV = async () => {
-    try {
-      const blob = await reportsService.exportTransactions(startDate, endDate, 'all');
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `transactions_${startDate}_${endDate}.csv`;
-      a.click();
-      window.URL.revokeObjectURL(url);
       toast.success('Export downloaded');
-    } catch (error) {
-      toast.error('Failed to export');
+    } catch {
+      toast.error('Could not download the export. Please try again.');
+    } finally {
+      setExporting(false);
     }
-  };
-
-  const setQuickDate = (period: 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'thisYear') => {
-    const now = new Date();
-    switch (period) {
-      case 'thisWeek':
-        setStartDate(format(startOfWeek(now, { weekStartsOn: 0 }), 'yyyy-MM-dd'));
-        setEndDate(format(endOfWeek(now, { weekStartsOn: 0 }), 'yyyy-MM-dd'));
-        break;
-      case 'lastWeek':
-        const lastWeek = subWeeks(now, 1);
-        setStartDate(format(startOfWeek(lastWeek, { weekStartsOn: 0 }), 'yyyy-MM-dd'));
-        setEndDate(format(endOfWeek(lastWeek, { weekStartsOn: 0 }), 'yyyy-MM-dd'));
-        break;
-      case 'thisMonth':
-        setStartDate(format(startOfMonth(now), 'yyyy-MM-dd'));
-        setEndDate(format(endOfMonth(now), 'yyyy-MM-dd'));
-        break;
-      case 'lastMonth':
-        const lastMonth = subMonths(now, 1);
-        setStartDate(format(startOfMonth(lastMonth), 'yyyy-MM-dd'));
-        setEndDate(format(endOfMonth(lastMonth), 'yyyy-MM-dd'));
-        break;
-      case 'thisYear':
-        setStartDate(format(startOfYear(now), 'yyyy-MM-dd'));
-        setEndDate(format(endOfYear(now), 'yyyy-MM-dd'));
-        break;
-    }
-  };
-
-  // Generate week options for the last 12 weeks
-  const getWeekOptions = () => {
-    const weeks = [];
-    const now = new Date();
-    for (let i = 0; i < 12; i++) {
-      const weekStart = startOfWeek(subWeeks(now, i), { weekStartsOn: 0 });
-      const weekEnd = endOfWeek(weekStart, { weekStartsOn: 0 });
-      weeks.push({
-        value: format(weekStart, 'yyyy-MM-dd'),
-        label: `${format(weekStart, 'MMM d')} - ${format(weekEnd, 'MMM d, yyyy')}`,
-      });
-    }
-    return weeks;
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div data-financial-reports className="mx-auto max-w-[1480px] space-y-5 print:max-w-none">
+      <style>{`@media print {
+        body:has([data-financial-reports]) :is(aside, header):not([data-report-header]) { display: none !important; }
+        body:has([data-financial-reports]) main { padding: 0 !important; }
+        body:has([data-financial-reports]) main:has([data-financial-reports]) { margin: 0 !important; }
+        body:has([data-financial-reports]) :has(> main > [data-financial-reports]) { margin-left: 0 !important; }
+      }`}</style>
+
+      <section className="flex flex-col gap-5 rounded-2xl bg-gradient-to-br from-[#111e36] via-[#172b49] to-[#214d63] px-5 py-6 text-white shadow-sm sm:px-7 sm:py-7 xl:flex-row xl:items-center xl:justify-between print:hidden">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Financial Reports</h1>
-          <p className="text-gray-600">Generate and export financial reports</p>
+          <p className="mb-2 flex items-center gap-2 text-sm font-medium text-sky-100">
+            <span className="h-px w-5 bg-amber-300" aria-hidden="true" /> Financial Health
+          </p>
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Financial Reports</h1>
+          <p className="mt-2 text-sm text-slate-200">Review income, expenses and net results for your church.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={printReport} className="btn-secondary flex items-center gap-2">
-            <PrinterIcon className="w-5 h-5" />
-            Print
+          <button type="button" onClick={() => window.print()} disabled={!reportData}
+            className="btn inline-flex items-center gap-2 border border-white/[0.35] text-white hover:bg-white/10 focus:ring-sky-300 focus:ring-offset-slate-900">
+            <PrinterIcon className="h-4 w-4" aria-hidden="true" /> Print
           </button>
-          <button onClick={handleExportPDF} className="btn-secondary flex items-center gap-2">
-            <DocumentArrowDownIcon className="w-5 h-5" />
-            PDF
-          </button>
-          <button onClick={handleExportExcel} className="btn-secondary flex items-center gap-2">
-            <TableCellsIcon className="w-5 h-5" />
-            Excel
-          </button>
-          <button onClick={exportToCSV} className="btn-secondary flex items-center gap-2">
-            <DocumentArrowDownIcon className="w-5 h-5" />
-            CSV
-          </button>
+          <Menu as="div" className="relative">
+            <Menu.Button disabled={!reportData || exporting}
+              className="btn inline-flex items-center gap-2 bg-white text-slate-900 hover:bg-sky-50 focus:ring-sky-300 focus:ring-offset-slate-900">
+              <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+              {exporting ? 'Exporting…' : 'Export'}
+              <ChevronDownIcon className="h-4 w-4" aria-hidden="true" />
+            </Menu.Button>
+            <Menu.Items className="absolute left-0 z-20 mt-2 w-48 rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-900 shadow-lg outline-none xl:left-auto xl:right-0">
+              {([{ label: 'PDF report', kind: 'pdf' }, { label: 'Excel workbook', kind: 'excel' }, { label: 'Transactions CSV', kind: 'csv' }] as const)
+                .map(({ label, kind }) => (
+                  <Menu.Item key={kind}>
+                    {({ active }) => (
+                      <button type="button" className={`w-full rounded-lg px-3 py-2 text-left ${active ? 'bg-slate-100' : ''}`}
+                        onClick={() => void download(kind)}>{label}</button>
+                    )}
+                  </Menu.Item>
+                ))}
+            </Menu.Items>
+          </Menu>
         </div>
-      </div>
+      </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Report Selection */}
-        <div className="space-y-4">
-          <div className="card">
-            <h3 className="card-header">Select Report</h3>
-            <div className="space-y-2">
-              {reports.map((report) => (
-                <button
-                  key={report.id}
-                  onClick={() => {
-                    setSelectedReport(report.id);
-                    setReportData(null);
-                  }}
-                  className={`w-full p-4 rounded-lg border text-left transition-colors ${
-                    selectedReport === report.id
-                      ? 'border-primary-500 bg-primary-50'
-                      : 'border-gray-200 hover:border-gray-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <report.icon className={`w-6 h-6 ${
-                      selectedReport === report.id ? 'text-primary-600' : 'text-gray-400'
-                    }`} />
-                    <div>
-                      <p className="font-medium text-gray-900">{report.name}</p>
-                      <p className="text-sm text-gray-500">{report.description}</p>
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Filters */}
-          <div className="card">
-            <h3 className="card-header flex items-center gap-2">
-              <CalendarIcon className="w-5 h-5" />
-              Date Range
-            </h3>
-            
-            {selectedReport === 'monthly-comparison' ? (
-              <div>
-                <label className="label">Year</label>
-                <select
-                  value={year}
-                  onChange={(e) => setYear(parseInt(e.target.value))}
-                  className="input"
-                >
-                  {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
-                    <option key={y} value={y}>{y}</option>
-                  ))}
-                </select>
-              </div>
-            ) : selectedReport === 'weekly-report' ? (
-              <div className="space-y-4">
-                <div>
-                  <label className="label">Select Week</label>
-                  <select
-                    value={selectedWeek}
-                    onChange={(e) => setSelectedWeek(e.target.value)}
-                    className="input"
-                  >
-                    {getWeekOptions().map((week) => (
-                      <option key={week.value} value={week.value}>{week.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <p className="text-xs text-gray-500">
-                  Weekly reports run Sunday through Saturday
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={() => setQuickDate('thisWeek')}
-                    className="btn-secondary text-xs px-2 py-1"
-                  >
-                    This Week
-                  </button>
-                  <button
-                    onClick={() => setQuickDate('lastWeek')}
-                    className="btn-secondary text-xs px-2 py-1"
-                  >
-                    Last Week
-                  </button>
-                  <button
-                    onClick={() => setQuickDate('thisMonth')}
-                    className="btn-secondary text-xs px-2 py-1"
-                  >
-                    This Month
-                  </button>
-                  <button
-                    onClick={() => setQuickDate('lastMonth')}
-                    className="btn-secondary text-xs px-2 py-1"
-                  >
-                    Last Month
-                  </button>
-                  <button
-                    onClick={() => setQuickDate('thisYear')}
-                    className="btn-secondary text-xs px-2 py-1"
-                  >
-                    This Year
-                  </button>
-                </div>
-                <div>
-                  <label className="label">Start Date</label>
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="input"
-                  />
-                </div>
-                <div>
-                  <label className="label">End Date</label>
-                  <input
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="input"
-                  />
-                </div>
-              </div>
-            )}
-
-            <button
-              onClick={generateReport}
-              disabled={loading}
-              className="btn-primary w-full mt-4"
-            >
-              {loading ? 'Generating...' : 'Generate Report'}
+      <section aria-label="Report controls" className={`${SECTION} print:hidden`}>
+        <div role="group" aria-label="Report type" className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-50/60 p-2 xl:grid-cols-4">
+          {REPORTS.map(({ id, name, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={selectedReport === id} onClick={() => setSelectedReport(id)}
+              className={`flex min-h-11 items-center gap-2 rounded-lg border px-2 py-2 text-left text-xs font-semibold transition-colors sm:px-3 sm:text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                selectedReport === id ? 'border-indigo-200 bg-indigo-50 text-indigo-950' : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}>
+              <Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> {name}
             </button>
-          </div>
+          ))}
         </div>
 
-        {/* Report Display */}
-        <div className="lg:col-span-2">
-          {!reportData ? (
-            <div className="card h-full flex items-center justify-center min-h-[400px]">
-              <div className="text-center text-gray-500">
-                <ChartBarIcon className="w-16 h-16 mx-auto mb-4 text-gray-300" />
-                <p>Select a report and click Generate to view</p>
-              </div>
-            </div>
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-3 px-4 py-4 sm:px-5">
+          {isMonthly ? (
+            <label className="flex flex-col gap-1.5 text-xs font-semibold text-slate-600">
+              Reporting year
+              <select value={year} onChange={event => setYear(Number(event.target.value))} className={CONTROL}>
+                {Array.from({ length: 5 }, (_, index) => today.getFullYear() - 2 + index).map(option => (
+                  <option key={option} value={option}>{option}</option>
+                ))}
+              </select>
+            </label>
+          ) : isWeekly ? (
+            <label className="flex flex-col gap-1.5 text-xs font-semibold text-slate-600">
+              Reporting week (Sunday to Saturday)
+              <select value={selectedWeek} onChange={event => setSelectedWeek(event.target.value)} className={CONTROL}>
+                {Array.from({ length: 12 }, (_, index) => {
+                  const start = startOfWeek(subWeeks(today, index), SUNDAY);
+                  return <option key={dateValue(start)} value={dateValue(start)}>
+                    {format(start, 'd MMM')} – {format(endOfWeek(start, SUNDAY), 'd MMM yyyy')}
+                  </option>;
+                })}
+              </select>
+            </label>
           ) : (
-            <div className="card">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h3 className="text-xl font-bold">{reportData.report_type}</h3>
-                  <p className="text-sm text-gray-500">
-                    {reportData.period?.start && reportData.period?.end
-                      ? `${reportData.period.start} to ${reportData.period.end}`
-                      : reportData.period?.start_date && reportData.period?.end_date
-                      ? `${reportData.period.start_date} to ${reportData.period.end_date}`
-                      : `Year ${reportData.year}`}
-                  </p>
-                </div>
-                {reportData.generated_at && (
-                  <span className="text-xs text-gray-400">
-                    Generated: {format(new Date(reportData.generated_at), 'PPp')}
-                  </span>
-                )}
+            <>
+              <div className="flex flex-wrap gap-3">
+                <label className="flex flex-col gap-1.5 text-xs font-semibold text-slate-600">
+                  Start date
+                  <input type="date" value={startDate} onChange={event => setStartDate(event.target.value)}
+                    className={CONTROL} aria-invalid={!validPeriod} />
+                </label>
+                <label className="flex flex-col gap-1.5 text-xs font-semibold text-slate-600">
+                  End date
+                  <input type="date" value={endDate} onChange={event => setEndDate(event.target.value)}
+                    className={CONTROL} aria-invalid={!validPeriod} />
+                </label>
               </div>
-
-              {/* Income Statement Report */}
-              {(selectedReport === 'income-statement' || selectedReport === 'weekly-report' || selectedReport === 'category-breakdown') && (
-                <div className="space-y-6">
-                  {/* Summary Cards */}
-                  <div className="grid grid-cols-3 gap-4">
-                    <div className="p-4 bg-green-50 rounded-lg">
-                      <p className="text-sm text-green-600">Total Income</p>
-                      <p className="text-2xl font-bold text-green-700">
-                        {formatCurrency(reportData.summary?.total_income ?? 0)}
-                      </p>
-                    </div>
-                    <div className="p-4 bg-red-50 rounded-lg">
-                      <p className="text-sm text-red-600">Total Expenses</p>
-                      <p className="text-2xl font-bold text-red-700">
-                        {formatCurrency(reportData.summary?.total_expenses ?? 0)}
-                      </p>
-                    </div>
-                    <div className={`p-4 rounded-lg ${
-                      (reportData.summary?.net_income ?? 0) >= 0 ? 'bg-blue-50' : 'bg-orange-50'
-                    }`}>
-                      <p className={`text-sm ${
-                        (reportData.summary?.net_income ?? 0) >= 0 ? 'text-blue-600' : 'text-orange-600'
-                      }`}>Net Income</p>
-                      <p className={`text-2xl font-bold ${
-                        (reportData.summary?.net_income ?? 0) >= 0 ? 'text-blue-700' : 'text-orange-700'
+              <div role="group" aria-label="Date presets" className="flex flex-wrap gap-1.5">
+                {PRESETS.map(({ label, getRange }) => {
+                  const [start, end] = getRange(today).map(dateValue);
+                  const active = startDate === start && endDate === end;
+                  return (
+                    <button key={label} type="button" aria-pressed={active}
+                      onClick={() => { setStartDate(start); setEndDate(end); }}
+                      className={`min-h-9 rounded-md px-2.5 py-1.5 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 ${
+                        active ? 'bg-indigo-100 text-indigo-950' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}>
-                        {formatCurrency(reportData.summary?.net_income ?? 0)}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Weekly Report Specific Content */}
-                  {selectedReport === 'weekly-report' && (
-                    <div className="p-4 bg-purple-50 rounded-lg border border-purple-200">
-                      <h4 className="font-semibold text-purple-800 mb-2">Weekly Highlights</h4>
-                      <div className="grid grid-cols-2 gap-4 text-sm">
-                        {(reportData.income || []).length > 0 ? (
-                          (reportData.income || []).slice(0, 3).map((item: any, i: number) => (
-                            <div key={i}>
-                              <span className="text-purple-600">{item.category}:</span>
-                              <span className="ml-2 font-medium">{formatCurrency(item.amount)}</span>
-                            </div>
-                          ))
-                        ) : (
-                          <div>
-                            <span className="text-purple-600">No income this week</span>
-                          </div>
-                        )}
-                        <div>
-                          <span className="text-purple-600">Transactions:</span>
-                          <span className="ml-2 font-medium">{((reportData.income || []).length) + ((reportData.expenses || []).length)}</span>
-                        </div>
-                        <div>
-                          <span className="text-purple-600">Weekly Status:</span>
-                          <span className={`ml-2 font-medium ${reportData.summary.net_income >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                            {reportData.summary.net_income >= 0 ? 'Surplus' : 'Deficit'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Income Details */}
-                  <div>
-                    <h4 className="font-semibold text-gray-700 mb-3">Income by Category</h4>
-                    {(reportData.income || []).length > 0 ? (
-                      <div className="space-y-2">
-                        {(reportData.income || []).map((item: any, i: number) => (
-                          <div key={i} className="flex justify-between py-2 border-b border-gray-100">
-                            <span className="text-gray-600">{item.category}</span>
-                            <span className="font-medium text-green-600">{formatCurrency(item.amount)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-gray-400 text-sm">No income recorded for this period</p>
-                    )}
-                  </div>
-
-                  {/* Expense Details */}
-                  <div>
-                    <h4 className="font-semibold text-gray-700 mb-3">Expenses by Category</h4>
-                    {(reportData.expenses || []).length > 0 ? (
-                      <div className="space-y-2">
-                        {(reportData.expenses || []).map((item: any, i: number) => (
-                          <div key={i} className="flex justify-between py-2 border-b border-gray-100">
-                            <span className="text-gray-600">{item.category}</span>
-                            <span className="font-medium text-red-600">{formatCurrency(item.amount)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-gray-400 text-sm">No expenses recorded for this period</p>
-                    )}
-                  </div>
-
-                  {/* Category Breakdown Specific Chart */}
-                  {selectedReport === 'category-breakdown' && (reportData.expenses || []).length > 0 && (
-                    <div>
-                      <h4 className="font-semibold text-gray-700 mb-3">Expense Distribution</h4>
-                      <div className="space-y-2">
-                        {(reportData.expenses || []).map((item: any, i: number) => {
-                          const percentage = (item.amount / (reportData.summary?.total_expenses || 1)) * 100;
-                          return (
-                            <div key={i}>
-                              <div className="flex justify-between text-sm mb-1">
-                                <span>{item.category}</span>
-                                <span>{percentage.toFixed(1)}%</span>
-                              </div>
-                              <div className="w-full bg-gray-200 rounded-full h-2">
-                                <div
-                                  className="bg-red-500 h-2 rounded-full"
-                                  style={{ width: `${percentage}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Monthly Comparison Report */}
-              {selectedReport === 'monthly-comparison' && (
-                <div>
-                  <div className="table-container">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>Month</th>
-                          <th className="text-right">Income</th>
-                          <th className="text-right">Expenses</th>
-                          <th className="text-right">Net</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-200">
-                        {(reportData.months || []).map((month: any) => (
-                          <tr key={month.month}>
-                            <td>{month.month}</td>
-                            <td className="text-right text-green-600">{formatCurrency(month.income)}</td>
-                            <td className="text-right text-red-600">{formatCurrency(month.expenses)}</td>
-                            <td className={`text-right font-medium ${
-                              month.net >= 0 ? 'text-blue-600' : 'text-orange-600'
-                            }`}>
-                              {formatCurrency(month.net)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot className="bg-gray-50">
-                        <tr className="font-bold">
-                          <td>TOTAL</td>
-                          <td className="text-right text-green-600">{formatCurrency(reportData.totals?.income ?? 0)}</td>
-                          <td className="text-right text-red-600">{formatCurrency(reportData.totals?.expenses ?? 0)}</td>
-                          <td className={`text-right ${
-                            (reportData.totals?.net ?? 0) >= 0 ? 'text-blue-600' : 'text-orange-600'
-                          }`}>
-                            {formatCurrency(reportData.totals?.net ?? 0)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
-      </div>
+      </section>
+
+      <section aria-label={activeReport.name} aria-busy={loading} className={`${SECTION} space-y-5 p-4 sm:p-6 print:border-0 print:p-0`}>
+        <header data-report-header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+          <div>
+            <h2 className="text-xl font-semibold tracking-tight text-slate-950 sm:text-2xl">{activeReport.name}</h2>
+            {periodLabel && <p className="mt-1 flex items-center gap-1.5 text-sm text-slate-600">
+              <CalendarDaysIcon className="h-4 w-4" aria-hidden="true" /> {periodLabel}
+            </p>}
+          </div>
+          {reportData?.generated_at && (
+            <p className="text-xs text-slate-500">Generated {format(parseISO(reportData.generated_at), 'd MMM yyyy, HH:mm')}</p>
+          )}
+        </header>
+
+        {!validPeriod && <p role="alert" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-950">
+          Enter both dates and make sure the end date is on or after the start date.
+        </p>}
+        {loading && <p role="status" className="rounded-lg bg-slate-50 p-5 text-sm text-slate-700">Loading report…</p>}
+        {currentResult && !reportData && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-rose-50 p-4 text-sm text-rose-950">
+            <p>Could not load this report.</p>
+            <button type="button" className={CONTROL} onClick={() => setRetry(value => value + 1)}>Try again</button>
+          </div>
+        )}
+
+        {reportData && totals && (
+          <>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              {[
+                { label: 'Total income', amount: totals.income, icon: ArrowDownLeftIcon, tint: 'bg-teal-100 text-teal-800' },
+                { label: 'Total expenses', amount: totals.expenses, icon: ArrowUpRightIcon, tint: 'bg-rose-100 text-rose-800' },
+                { label: 'Net income', amount: totals.net, icon: WalletIcon, tint: 'bg-indigo-100 text-indigo-800' },
+              ].map(({ label, amount, icon: Icon, tint }) => (
+                <div key={label} className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-4 print:break-inside-avoid">
+                  <dt className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                    <span className={`rounded-lg p-1.5 ${tint}`}><Icon className="h-4 w-4" aria-hidden="true" /></span>
+                    {label}
+                  </dt>
+                  <dd className={`mt-2 break-words text-xl font-semibold tabular-nums tracking-tight sm:text-2xl 2xl:text-3xl ${label === 'Net income' && amount < 0 ? 'text-rose-800' : 'text-slate-950'}`}>
+                    {formatCurrency(amount)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            {isWeekly && (
+              <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm">
+                <h3 className="font-semibold text-slate-900">Weekly highlights</h3>
+                <p className="text-slate-700">
+                  {(reportData.income?.length ?? 0)} income categories · {(reportData.expenses?.length ?? 0)} expense categories
+                </p>
+                <p className={`font-semibold ${totals.net < 0 ? 'text-rose-800' : 'text-slate-800'}`}>
+                  {totals.net > 0 ? 'Surplus' : totals.net < 0 ? 'Deficit' : 'Balanced'}
+                </p>
+              </section>
+            )}
+
+            {isMonthly ? (
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full min-w-[440px] text-sm tabular-nums">
+                  <caption className="sr-only">Monthly income, expenses and net income for {year}</caption>
+                  <thead className="bg-slate-50 text-slate-700">
+                    <tr>
+                      <th scope="col" className="p-3 text-left">Month</th>
+                      <th scope="col" className="p-3 text-right">Income</th>
+                      <th scope="col" className="p-3 text-right">Expenses</th>
+                      <th scope="col" className="p-3 text-right">Net income</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(reportData.months ?? []).map(month => (
+                      <tr key={month.month} className="hover:bg-slate-50">
+                        <th scope="row" className="p-3 text-left font-medium">{month.month_name ?? month.month}</th>
+                        <td className="whitespace-nowrap p-3 text-right">{formatCurrency(month.income)}</td>
+                        <td className="whitespace-nowrap p-3 text-right">{formatCurrency(month.expenses)}</td>
+                        <td className={`whitespace-nowrap p-3 text-right font-semibold ${month.net < 0 ? 'text-rose-800' : ''}`}>{formatCurrency(month.net)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot className="border-t border-slate-200 bg-slate-50 font-semibold">
+                    <tr>
+                      <th scope="row" className="p-3 text-left">Total</th>
+                      <td className="whitespace-nowrap p-3 text-right">{formatCurrency(totals.income)}</td>
+                      <td className="whitespace-nowrap p-3 text-right">{formatCurrency(totals.expenses)}</td>
+                      <td className="whitespace-nowrap p-3 text-right">{formatCurrency(totals.net)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-2">
+                <CategoryPanel title="Income by category" items={reportData.income ?? []} total={totals.income} />
+                <CategoryPanel title="Expenses by category" items={reportData.expenses ?? []} total={totals.expenses} expense />
+              </div>
+            )}
+          </>
+        )}
+      </section>
     </div>
   );
 }
