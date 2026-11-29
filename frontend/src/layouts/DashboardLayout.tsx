@@ -22,7 +22,7 @@ import {
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: HomeIcon },
   {
-    name: '📊 Financial Health',
+    name: 'Financial Health',
     icon: CurrencyDollarIcon,
     color: 'amber',
     children: [
@@ -45,7 +45,7 @@ const platformNavigation = [
 export default function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({
-    '📊 Financial Health': true,
+    'Financial Health': true,
   });
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
@@ -149,6 +149,7 @@ export default function DashboardLayout() {
                 <div key={item.name}>
                   <button
                     onClick={() => toggleMenu(item.name)}
+                    aria-expanded={Boolean(expandedMenus[item.name])}
                     className="w-full sidebar-link justify-between"
                   >
                     <div className="flex items-center gap-3">

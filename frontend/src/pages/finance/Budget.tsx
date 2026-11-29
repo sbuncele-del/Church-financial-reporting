@@ -11,6 +11,7 @@ import {
   CheckCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
+import { FinanceDialog, FinanceHeader, FinanceMetric, heroActionClass, surfaceClass, workspaceClass } from './FinanceWorkspace';
 import { formatCurrency } from '../../utils/currency';
 import { financeService } from '../../services/financeService';
 import { useAuthStore } from '../../stores/authStore';
@@ -24,6 +25,7 @@ export default function Budget() {
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>([]);
   const [financeSummary, setFinanceSummary] = useState<any>(null);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [creating, setCreating] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
   const [editAmount, setEditAmount] = useState('');
@@ -70,6 +72,8 @@ export default function Budget() {
   };
 
   const handleCreateBudget = async () => {
+    if (creating) return;
+    setCreating(true);
     try {
       // Build items from all categories
       const items: BudgetItemCreate[] = [];
@@ -105,6 +109,8 @@ export default function Budget() {
       setActiveBudget(newBudget);
     } catch (error) {
       toast.error('Failed to create budget');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -169,101 +175,34 @@ export default function Budget() {
   }
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Budget & Actuals</h1>
-          <p className="text-gray-600">Track financial performance against budget targets</p>
-        </div>
-        <div className="flex gap-3 items-center">
-          <select
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(parseInt(e.target.value))}
-            className="input w-32"
-          >
-            {yearOptions.map((y) => (
-              <option key={y} value={y}>{y}</option>
-            ))}
+    <div className={workspaceClass}>
+      <FinanceHeader title="Budget & Actuals" description="Compare annual budget targets with recorded income and expenses."
+        actions={<div className="flex flex-wrap items-center gap-2">
+          <select aria-label="Budget year" value={selectedYear} onChange={event => setSelectedYear(Number(event.target.value))}
+            className="input w-auto min-w-24 bg-white text-sm text-slate-900">
+            {yearOptions.map(year => <option key={year} value={year}>{year}</option>)}
           </select>
           {!activeBudget && (
-            <button
-              onClick={() => setShowCreateModal(true)}
-              className="btn-primary flex items-center gap-2"
-            >
-              <PlusIcon className="h-5 w-5" />
-              Create Budget
+            <button type="button" onClick={() => setShowCreateModal(true)} className={heroActionClass}>
+              <PlusIcon className="h-5 w-5" aria-hidden="true" /> Create Budget
             </button>
           )}
-        </div>
-      </div>
+        </div>} />
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-white rounded-lg shadow p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500">Budgeted Income</p>
-              <p className="text-xl font-bold text-green-600">{formatCurrency(totalBudgetedIncome)}</p>
-            </div>
-            <div className="p-2 bg-green-100 rounded-full">
-              <ArrowTrendingUpIcon className="h-5 w-5 text-green-600" />
-            </div>
-          </div>
-          <p className="text-xs text-gray-400 mt-2">Actual: {formatCurrency(totalActualIncome)}</p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500">Budgeted Expenses</p>
-              <p className="text-xl font-bold text-red-600">{formatCurrency(totalBudgetedExpenses)}</p>
-            </div>
-            <div className="p-2 bg-red-100 rounded-full">
-              <ArrowTrendingDownIcon className="h-5 w-5 text-red-600" />
-            </div>
-          </div>
-          <p className="text-xs text-gray-400 mt-2">Actual: {formatCurrency(totalActualExpenses)}</p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500">Net Budget</p>
-              <p className={`text-xl font-bold ${totalBudgetedIncome - totalBudgetedExpenses >= 0 ? 'text-blue-600' : 'text-orange-600'}`}>
-                {formatCurrency(totalBudgetedIncome - totalBudgetedExpenses)}
-              </p>
-            </div>
-            <div className={`p-2 rounded-full ${totalBudgetedIncome - totalBudgetedExpenses >= 0 ? 'bg-blue-100' : 'bg-orange-100'}`}>
-              <CurrencyDollarIcon className={`h-5 w-5 ${totalBudgetedIncome - totalBudgetedExpenses >= 0 ? 'text-blue-600' : 'text-orange-600'}`} />
-            </div>
-          </div>
-          <p className="text-xs text-gray-400 mt-2">
-            Actual: {formatCurrency(totalActualIncome - totalActualExpenses)}
-          </p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow p-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500">Budget Status</p>
-              <p className="text-xl font-bold text-gray-800">
-                {activeBudget ? (activeBudget.is_approved ? 'Approved' : 'Draft') : 'No Budget'}
-              </p>
-            </div>
-            <div className={`p-2 rounded-full ${activeBudget?.is_approved ? 'bg-green-100' : 'bg-yellow-100'}`}>
-              <ChartBarIcon className={`h-5 w-5 ${activeBudget?.is_approved ? 'text-green-600' : 'text-yellow-600'}`} />
-            </div>
-          </div>
-          {activeBudget && (
-            <p className="text-xs text-gray-400 mt-2">{activeBudget.name}</p>
-          )}
-        </div>
-      </div>
+      <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <FinanceMetric label="Budgeted income" value={formatCurrency(totalBudgetedIncome)}
+          detail={`Actual income ${formatCurrency(totalActualIncome)}`} icon={ArrowTrendingUpIcon} tone="teal" />
+        <FinanceMetric label="Budgeted expenses" value={formatCurrency(totalBudgetedExpenses)}
+          detail={`Actual expenses ${formatCurrency(totalActualExpenses)}`} icon={ArrowTrendingDownIcon} tone="rose" />
+        <FinanceMetric label="Net budget" value={formatCurrency(totalBudgetedIncome - totalBudgetedExpenses)}
+          detail={`Actual net ${formatCurrency(totalActualIncome - totalActualExpenses)}`} icon={CurrencyDollarIcon} />
+        <FinanceMetric label="Budget status" value={activeBudget ? (activeBudget.is_approved ? 'Approved' : 'Draft') : 'No budget'}
+          detail={String(selectedYear)} icon={ChartBarIcon} tone={activeBudget?.is_approved ? 'teal' : 'amber'} />
+      </dl>
 
       {/* No Budget State */}
       {!activeBudget ? (
-        <div className="bg-white rounded-lg shadow p-12 text-center">
+        <div className={`${surfaceClass} p-8 text-center sm:p-12`}>
           <ChartBarIcon className="h-16 w-16 text-gray-300 mx-auto mb-4" />
           <h3 className="text-lg font-medium text-gray-900 mb-2">No Budget for {selectedYear}</h3>
           <p className="text-gray-500 mb-6 max-w-md mx-auto">
@@ -271,7 +210,7 @@ export default function Budget() {
           </p>
           <button
             onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700"
+            className="btn-primary inline-flex items-center gap-2"
           >
             <PlusIcon className="h-5 w-5" />
             Create {selectedYear} Budget
@@ -280,7 +219,7 @@ export default function Budget() {
       ) : (
         <>
           {/* Budget Actions */}
-          <div className="flex justify-between items-center">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <h2 className="text-lg font-semibold text-gray-800">{activeBudget.name}</h2>
               {activeBudget.is_approved && (
@@ -302,12 +241,12 @@ export default function Budget() {
           </div>
 
           {/* Income Budget Table */}
-          <div className="bg-white rounded-lg shadow overflow-hidden">
-            <div className="px-6 py-4 bg-green-50 border-b border-green-100">
-              <h2 className="text-lg font-semibold text-green-800">Income Budget</h2>
+          <div className={`${surfaceClass} overflow-hidden`}>
+            <div className="border-b border-slate-200 bg-slate-50 px-4 py-4 sm:px-6">
+              <h2 className="text-base font-semibold text-slate-900">Income Budget</h2>
             </div>
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-gray-200">
+              <table className="min-w-full divide-y divide-slate-200 tabular-nums">
                 <thead className="bg-gray-50">
                   <tr>
                     <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Category</th>
@@ -391,12 +330,12 @@ export default function Budget() {
           </div>
 
           {/* Expense Budget Table */}
-          <div className="bg-white rounded-lg shadow overflow-hidden">
-            <div className="px-6 py-4 bg-red-50 border-b border-red-100">
-              <h2 className="text-lg font-semibold text-red-800">Expense Budget</h2>
+          <div className={`${surfaceClass} overflow-hidden`}>
+            <div className="border-b border-slate-200 bg-slate-50 px-4 py-4 sm:px-6">
+              <h2 className="text-base font-semibold text-slate-900">Expense Budget</h2>
             </div>
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-gray-200">
+              <table className="min-w-full divide-y divide-slate-200 tabular-nums">
                 <thead className="bg-gray-50">
                   <tr>
                     <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Category</th>
@@ -481,34 +420,20 @@ export default function Budget() {
         </>
       )}
 
-      {/* Create Budget Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto">
-          <div className="flex items-center justify-center min-h-screen px-4">
-            <div className="fixed inset-0 bg-black bg-opacity-30" onClick={() => setShowCreateModal(false)} />
-            <div className="relative bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-              <h3 className="text-lg font-bold text-gray-900 mb-4">Create {selectedYear} Budget</h3>
-              <p className="text-sm text-gray-600 mb-6">
-                This will create an annual budget with all your income and expense categories.
-                You can then set budget targets for each category.
-              </p>
-              <div className="text-sm text-gray-500 mb-4 bg-gray-50 rounded p-3">
-                <p><strong>Income categories:</strong> {incomeCategories.length}</p>
-                <p><strong>Expense categories:</strong> {expenseCategories.length}</p>
-                <p><strong>Period:</strong> Jan 1 - Dec 31, {selectedYear}</p>
-              </div>
-              <div className="flex justify-end gap-3">
-                <button onClick={() => setShowCreateModal(false)} className="btn-secondary">
-                  Cancel
-                </button>
-                <button onClick={handleCreateBudget} className="btn-primary">
-                  Create Budget
-                </button>
-              </div>
-            </div>
+      <FinanceDialog open={showCreateModal} onClose={() => { if (!creating) setShowCreateModal(false); }} title={`Create ${selectedYear} Budget`}>
+        <div className="space-y-4 p-5 sm:p-6">
+          <p className="text-sm text-slate-700">Create an annual budget with your current categories, then set targets for each one.</p>
+          <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 text-sm">
+            <div><dt className="text-slate-600">Income categories</dt><dd className="font-semibold">{incomeCategories.length}</dd></div>
+            <div><dt className="text-slate-600">Expense categories</dt><dd className="font-semibold">{expenseCategories.length}</dd></div>
+            <div className="col-span-2"><dt className="text-slate-600">Budget period</dt><dd className="font-semibold">1 Jan – 31 Dec {selectedYear}</dd></div>
+          </dl>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={() => setShowCreateModal(false)} disabled={creating} className="btn-secondary">Cancel</button>
+            <button type="button" onClick={handleCreateBudget} disabled={creating} className="btn-primary">{creating ? 'Creating…' : 'Create Budget'}</button>
           </div>
         </div>
-      )}
+      </FinanceDialog>
     </div>
   );
 }

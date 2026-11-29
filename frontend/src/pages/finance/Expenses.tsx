@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
-import { format } from 'date-fns';
+import { format, parseISO } from 'date-fns';
 import toast from 'react-hot-toast';
-import { PlusIcon, TrashIcon, PencilIcon, CheckIcon } from '@heroicons/react/24/outline';
+import { ArrowUpRightIcon, PlusIcon, TrashIcon, PencilIcon, CheckIcon } from '@heroicons/react/24/outline';
 import { financeService } from '../../services/financeService';
 import { useAuthStore } from '../../stores/authStore';
+import { FinanceDialog, FinanceHeader, FinanceMetric, LedgerSearch, heroActionClass, surfaceClass, workspaceClass } from './FinanceWorkspace';
 import { formatCurrency } from '../../utils/currency';
 import type { Expense, ExpenseCategory, ExpenseCreate } from '../../types';
 
@@ -34,13 +35,15 @@ export default function ExpensesPage() {
   const canApprove = user?.role === 'admin' || user?.role === 'finance';
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
+  const [query, setQuery] = useState('');
+  const [recordsFailed, setRecordsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [totalAmount, setTotalAmount] = useState(0);
   const [usingFallback, setUsingFallback] = useState(false);
 
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<ExpenseCreate>();
+  const { register, handleSubmit, reset, setValue, formState: { errors, isSubmitting } } = useForm<ExpenseCreate>();
 
   useEffect(() => {
     loadData();
@@ -55,6 +58,7 @@ export default function ExpensesPage() {
       ]);
 
       // Expenses
+      setRecordsFailed(expenseResult.status === 'rejected');
       if (expenseResult.status === 'fulfilled') {
         setExpenses(expenseResult.value.expenses);
         setTotalAmount(expenseResult.value.total_amount);
@@ -150,94 +154,88 @@ export default function ExpensesPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
+      <div role="status" aria-label="Loading transactions" className="flex items-center justify-center h-64">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600"></div>
       </div>
     );
   }
 
+  const search = query.trim().toLowerCase();
+  const visibleRecords = expenses.filter(expense =>
+    [expense.category_name, expense.payee_name, expense.description,
+      expense.reference_number, expense.payment_method?.replace(/_/g, ' '), expense.date]
+      .some(value => (value ?? '').toLowerCase().includes(search))
+  );
+
   return (
-    <div className="space-y-6">
-      {/* Connectivity Warning */}
-      {usingFallback && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-center gap-2 text-amber-800 text-sm">
-          <span className="font-medium">Offline mode:</span>
-          <span>Using default categories. Saved records will sync when the connection is restored.</span>
-          <button onClick={loadData} className="ml-auto text-amber-600 hover:text-amber-800 font-medium underline">
-            Retry
-          </button>
+    <div className={workspaceClass}>
+      <FinanceHeader title="Expenses" description="Review spending, record payments and track approvals."
+        actions={<button type="button" onClick={openNewModal} className={heroActionClass}>
+          <PlusIcon className="h-5 w-5" aria-hidden="true" /> Record Expense
+        </button>} />
+
+      {(usingFallback || recordsFailed) && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          <span>{recordsFailed ? 'Could not load the latest records.' : 'Default categories are shown because the church categories could not be loaded.'}</span>
+          <button type="button" onClick={loadData} className="font-semibold underline underline-offset-2">Retry</button>
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Expenses</h1>
-          <p className="text-gray-600">Track all church expenditures</p>
-        </div>
-        <button onClick={openNewModal} className="btn-primary flex items-center gap-2">
-          <PlusIcon className="w-5 h-5" />
-          Record Expense
-        </button>
-      </div>
+      <dl className="grid gap-3 sm:grid-cols-2">
+        <FinanceMetric label="Total Expenses" value={recordsFailed ? 'Unavailable' : formatCurrency(totalAmount)}
+          icon={ArrowUpRightIcon} tone="rose" />
+        <FinanceMetric label="Transactions loaded" value={recordsFailed ? 'Unavailable' : String(expenses.length)} icon={ArrowUpRightIcon} />
+      </dl>
 
-      {/* Summary Card */}
-      <div className="card bg-gradient-to-r from-red-500 to-red-600 text-white">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-red-100">Total Expenses</p>
-            <p className="text-3xl font-bold">{formatCurrency(totalAmount)}</p>
-          </div>
-          <div className="text-red-200">
-            {expenses.length} transactions
-          </div>
-        </div>
-      </div>
-
-      {/* Expense Table */}
-      <div className="card p-0 overflow-hidden">
+      <section className={surfaceClass}>
+        <LedgerSearch title="Expense register" query={query} onChange={setQuery} count={visibleRecords.length} total={expenses.length} />
         {expenses.length === 0 ? (
           <div className="p-12 text-center">
-            <p className="text-gray-500 mb-4">No expense records yet</p>
+            <p className="mb-4 text-sm text-slate-600">{recordsFailed ? 'Records are unavailable.' : 'No expense records yet.'}</p>
             <button onClick={openNewModal} className="btn-primary">
               Record your first expense
             </button>
           </div>
+        ) : visibleRecords.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-600">
+            <p>No records match your search.</p>
+            <button type="button" onClick={() => setQuery('')} className="mt-2 font-semibold text-indigo-700 underline">Clear search</button>
+          </div>
         ) : (
-          <div className="table-container">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Category</th>
-                  <th>Payee / Description</th>
-                  <th>Method</th>
-                  <th>Amount</th>
-                  <th>Status</th>
-                  <th>Actions</th>
+          <div className="overflow-x-auto rounded-b-2xl">
+            <table className="table finance-ledger" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader">Date</th>
+                  <th scope="col" role="columnheader">Category</th>
+                  <th scope="col" role="columnheader">Payee / Description</th>
+                  <th scope="col" role="columnheader">Method</th>
+                  <th scope="col" role="columnheader">Amount</th>
+                  <th scope="col" role="columnheader">Status</th>
+                  <th scope="col" role="columnheader">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-200">
-                {expenses.map((expense) => (
-                  <tr key={expense.id}>
-                    <td>{format(new Date(expense.date), 'MMM dd, yyyy')}</td>
-                    <td>
-                      <span className="badge badge-warning">{expense.category_name}</span>
+              <tbody role="rowgroup" className="divide-y divide-gray-200">
+                {visibleRecords.map((expense) => (
+                  <tr role="row" key={expense.id}>
+                    <td role="cell" data-label="Date">{format(parseISO(expense.date), 'd MMM yyyy')}</td>
+                    <td role="cell" data-label="Category">
+                      <span className="badge bg-rose-50 text-rose-900">{expense.category_name}</span>
                     </td>
-                    <td>
+                    <td role="cell" data-label="Payee / Description">
                       <div>
                         <p className="font-medium text-gray-900">{expense.payee_name || <span className="text-gray-400 italic">—</span>}</p>
                         {expense.description && <p className="text-xs text-gray-400 mt-0.5">{expense.description}</p>}
                         {expense.reference_number && <p className="text-xs text-gray-400">Ref: {expense.reference_number}</p>}
                       </div>
                     </td>
-                    <td className="capitalize text-gray-600 text-sm">
+                    <td role="cell" data-label="Method" className="capitalize text-gray-600 text-sm">
                       {(expense.payment_method || '—').replace('_', ' ')}
                     </td>
-                    <td className="font-semibold text-red-600">
+                    <td role="cell" data-label="Amount" className="font-semibold tabular-nums text-slate-950">
                       {formatCurrency(expense.amount)}
                     </td>
-                    <td>
+                    <td role="cell" data-label="Status">
                       {expense.is_approved ? (
                         <span className="badge badge-success flex items-center gap-1 w-fit">
                           <CheckIcon className="w-3 h-3" /> Approved
@@ -246,28 +244,28 @@ export default function ExpensesPage() {
                         <span className="badge badge-warning">Pending</span>
                       )}
                     </td>
-                    <td>
+                    <td role="cell" data-label="Actions">
                       <div className="flex items-center gap-2">
                         {canApprove && !expense.is_approved && (
                           <button
                             onClick={() => handleApprove(expense.id)}
-                            className="p-1 hover:bg-green-50 rounded"
-                            title="Approve expense"
+                            className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-green-50"
+                            aria-label="Approve expense" title="Approve expense"
                           >
                             <CheckIcon className="w-4 h-4 text-green-600" />
                           </button>
                         )}
                         <button
                           onClick={() => handleEdit(expense)}
-                          className="p-1 hover:bg-gray-100 rounded"
-                          title="Edit"
+                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-gray-100"
+                          aria-label="Edit expense" title="Edit"
                         >
                           <PencilIcon className="w-4 h-4 text-gray-500" />
                         </button>
                         <button
                           onClick={() => handleDelete(expense.id)}
-                          className="p-1 hover:bg-red-50 rounded"
-                          title="Delete"
+                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-red-50"
+                          aria-label="Delete expense" title="Delete"
                         >
                           <TrashIcon className="w-4 h-4 text-red-500" />
                         </button>
@@ -279,133 +277,124 @@ export default function ExpensesPage() {
             </table>
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
-            <div className="p-6 border-b border-gray-200">
-              <h2 className="text-xl font-bold">
-                {editingId ? 'Edit Expense' : 'Record Expense'}
-              </h2>
-            </div>
-            
-            <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
-              <div>
-                <label className="label">Category *</label>
-                <select
-                  className={`input ${errors.category_id ? 'input-error' : ''}`}
-                  {...register('category_id', { required: 'Category is required', valueAsNumber: true })}
-                >
-                  <option value="">Select category</option>
-                  {categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>{cat.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="label">Payee Name *</label>
-                <input
-                  type="text"
-                  className={`input ${errors.payee_name ? 'input-error' : ''}`}
-                  placeholder="Vendor or recipient name"
-                  {...register('payee_name', { required: 'Payee name is required' })}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="label">Amount *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`input ${errors.amount ? 'input-error' : ''}`}
-                    placeholder="0.00"
-                    {...register('amount', { required: 'Amount is required', valueAsNumber: true, min: 0.01 })}
-                  />
-                </div>
-                <div>
-                  <label className="label">Date *</label>
-                  <input
-                    type="date"
-                    className={`input ${errors.date ? 'input-error' : ''}`}
-                    {...register('date', { required: 'Date is required' })}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="label">Payment Method</label>
-                  <select className="input" {...register('payment_method')}>
-                    <option value="check">Check</option>
-                    <option value="cash">Cash</option>
-                    <option value="card">Card</option>
-                    <option value="bank_transfer">Bank Transfer</option>
-                    <option value="online">Online</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="label">Payee Type</label>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="e.g., Vendor, Employee"
-                    {...register('payee_type')}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="label">Reference Number</label>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="Check #, Transaction ID"
-                    {...register('reference_number')}
-                  />
-                </div>
-                <div>
-                  <label className="label">Invoice Number</label>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="Invoice #"
-                    {...register('invoice_number')}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="label">Description</label>
-                <textarea
-                  className="input"
-                  rows={2}
-                  placeholder="Additional notes..."
-                  {...register('description')}
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="btn-secondary"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary">
-                  {editingId ? 'Update' : 'Save'}
-                </button>
-              </div>
-            </form>
+      <FinanceDialog open={showModal} onClose={() => { if (!isSubmitting) setShowModal(false); }}
+        title={editingId ? 'Edit Expense' : 'Record Expense'}>
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 p-5 sm:p-6">
+          <div>
+            <label className="label" htmlFor="expense-category_id">Category *</label>
+            <select id="expense-category_id"
+              className={`input ${errors.category_id ? 'input-error' : ''}`}
+              {...register('category_id', { required: 'Category is required', valueAsNumber: true })}
+            >
+              <option value="">Select category</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>{cat.name}</option>
+              ))}
+            </select>
           </div>
-        </div>
-      )}
+
+          <div>
+            <label className="label" htmlFor="expense-payee_name">Payee Name *</label>
+            <input id="expense-payee_name"
+              type="text"
+              className={`input ${errors.payee_name ? 'input-error' : ''}`}
+              placeholder="Vendor or recipient name"
+              {...register('payee_name', { required: 'Payee name is required' })}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="expense-amount">Amount *</label>
+              <input id="expense-amount"
+                type="number"
+                step="0.01"
+                className={`input ${errors.amount ? 'input-error' : ''}`}
+                placeholder="0.00"
+                {...register('amount', { required: 'Amount is required', valueAsNumber: true, min: 0.01 })}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="expense-date">Date *</label>
+              <input id="expense-date"
+                type="date"
+                className={`input ${errors.date ? 'input-error' : ''}`}
+                {...register('date', { required: 'Date is required' })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="expense-payment_method">Payment Method</label>
+              <select id="expense-payment_method" className="input" {...register('payment_method')}>
+                <option value="check">Check</option>
+                <option value="cash">Cash</option>
+                <option value="card">Card</option>
+                <option value="bank_transfer">Bank Transfer</option>
+                <option value="online">Online</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor="expense-payee_type">Payee Type</label>
+              <input id="expense-payee_type"
+                type="text"
+                className="input"
+                placeholder="e.g., Vendor, Employee"
+                {...register('payee_type')}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="expense-reference_number">Reference Number</label>
+              <input id="expense-reference_number"
+                type="text"
+                className="input"
+                placeholder="Check #, Transaction ID"
+                {...register('reference_number')}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="expense-invoice_number">Invoice Number</label>
+              <input id="expense-invoice_number"
+                type="text"
+                className="input"
+                placeholder="Invoice #"
+                {...register('invoice_number')}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="label" htmlFor="expense-description">Description</label>
+            <textarea id="expense-description"
+              className="input"
+              rows={2}
+              placeholder="Additional notes..."
+              {...register('description')}
+            />
+          </div>
+
+          <div className="flex justify-end gap-3 pt-4">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => setShowModal(false)}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={isSubmitting} className="btn-primary">
+              {isSubmitting ? 'Saving…' : editingId ? 'Update' : 'Save'}
+            </button>
+          </div>
+        </form>
+      </FinanceDialog>
     </div>
   );
 }

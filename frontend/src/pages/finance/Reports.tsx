@@ -11,6 +11,7 @@ import {
   Squares2X2Icon, WalletIcon,
 } from '@heroicons/react/24/outline';
 import { reportsService } from '../../services/financeService';
+import { FinanceHeader, heroActionClass, workspaceClass } from './FinanceWorkspace';
 import { formatCurrency } from '../../utils/currency';
 import { downloadReportPDF, downloadReportExcel } from '../../utils/reportExports';
 
@@ -162,7 +163,7 @@ export default function ReportsPage() {
   };
 
   return (
-    <div data-financial-reports className="mx-auto max-w-[1480px] space-y-5 print:max-w-none">
+    <div data-financial-reports className={`${workspaceClass} print:max-w-none`}>
       <style>{`@media print {
         body:has([data-financial-reports]) :is(aside, header):not([data-report-header]) { display: none !important; }
         body:has([data-financial-reports]) main { padding: 0 !important; }
@@ -170,40 +171,35 @@ export default function ReportsPage() {
         body:has([data-financial-reports]) :has(> main > [data-financial-reports]) { margin-left: 0 !important; }
       }`}</style>
 
-      <section className="flex flex-col gap-5 rounded-2xl bg-gradient-to-br from-[#111e36] via-[#172b49] to-[#214d63] px-5 py-6 text-white shadow-sm sm:px-7 sm:py-7 xl:flex-row xl:items-center xl:justify-between print:hidden">
-        <div>
-          <p className="mb-2 flex items-center gap-2 text-sm font-medium text-sky-100">
-            <span className="h-px w-5 bg-amber-300" aria-hidden="true" /> Financial Health
-          </p>
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Financial Reports</h1>
-          <p className="mt-2 text-sm text-slate-200">Review income, expenses and net results for your church.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => window.print()} disabled={!reportData}
-            className="btn inline-flex items-center gap-2 border border-white/[0.35] text-white hover:bg-white/10 focus:ring-sky-300 focus:ring-offset-slate-900">
-            <PrinterIcon className="h-4 w-4" aria-hidden="true" /> Print
-          </button>
-          <Menu as="div" className="relative">
-            <Menu.Button disabled={!reportData || exporting}
-              className="btn inline-flex items-center gap-2 bg-white text-slate-900 hover:bg-sky-50 focus:ring-sky-300 focus:ring-offset-slate-900">
-              <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
-              {exporting ? 'Exporting…' : 'Export'}
-              <ChevronDownIcon className="h-4 w-4" aria-hidden="true" />
-            </Menu.Button>
-            <Menu.Items className="absolute left-0 z-20 mt-2 w-48 rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-900 shadow-lg outline-none xl:left-auto xl:right-0">
-              {([{ label: 'PDF report', kind: 'pdf' }, { label: 'Excel workbook', kind: 'excel' }, { label: 'Transactions CSV', kind: 'csv' }] as const)
-                .map(({ label, kind }) => (
-                  <Menu.Item key={kind}>
-                    {({ active }) => (
-                      <button type="button" className={`w-full rounded-lg px-3 py-2 text-left ${active ? 'bg-slate-100' : ''}`}
-                        onClick={() => void download(kind)}>{label}</button>
-                    )}
-                  </Menu.Item>
-                ))}
-            </Menu.Items>
-          </Menu>
-        </div>
-      </section>
+      <FinanceHeader title="Financial Reports" description="Review income, expenses and net results for your church."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => window.print()} disabled={!reportData}
+              className="btn inline-flex items-center gap-2 border border-white/[0.35] text-white hover:bg-white/10 focus:ring-sky-300 focus:ring-offset-slate-900">
+              <PrinterIcon className="h-4 w-4" aria-hidden="true" /> Print
+            </button>
+            <Menu as="div" className="relative">
+              <Menu.Button disabled={!reportData || exporting}
+                className={heroActionClass}>
+                <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                {exporting ? 'Exporting…' : 'Export'}
+                <ChevronDownIcon className="h-4 w-4" aria-hidden="true" />
+              </Menu.Button>
+              <Menu.Items className="absolute left-0 z-20 mt-2 w-48 rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-900 shadow-lg outline-none xl:left-auto xl:right-0">
+                {([{ label: 'PDF report', kind: 'pdf' }, { label: 'Excel workbook', kind: 'excel' }, { label: 'Transactions CSV', kind: 'csv' }] as const)
+                  .map(({ label, kind }) => (
+                    <Menu.Item key={kind}>
+                      {({ active }) => (
+                        <button type="button" className={`w-full rounded-lg px-3 py-2 text-left ${active ? 'bg-slate-100' : ''}`}
+                          onClick={() => void download(kind)}>{label}</button>
+                      )}
+                    </Menu.Item>
+                  ))}
+              </Menu.Items>
+            </Menu>
+          </div>
+        }
+      />
 
       <section aria-label="Report controls" className={`${SECTION} print:hidden`}>
         <div role="group" aria-label="Report type" className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-50/60 p-2 xl:grid-cols-4">
