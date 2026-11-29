@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
-import { format } from 'date-fns';
+import { format, parseISO } from 'date-fns';
 import toast from 'react-hot-toast';
-import { PlusIcon, TrashIcon, PencilIcon } from '@heroicons/react/24/outline';
+import { ArrowDownLeftIcon, PlusIcon, TrashIcon, PencilIcon } from '@heroicons/react/24/outline';
 import { financeService } from '../../services/financeService';
 import { memberService } from '../../services/memberService';
+import { FinanceDialog, FinanceHeader, FinanceMetric, LedgerSearch, heroActionClass, surfaceClass, workspaceClass } from './FinanceWorkspace';
 import { formatCurrency } from '../../utils/currency';
 import type { Income, IncomeCategory, MemberSummary, IncomeCreate } from '../../types';
 
@@ -26,13 +27,15 @@ export default function IncomePage() {
   const [incomes, setIncomes] = useState<Income[]>([]);
   const [categories, setCategories] = useState<IncomeCategory[]>([]);
   const [members, setMembers] = useState<MemberSummary[]>([]);
+  const [query, setQuery] = useState('');
+  const [recordsFailed, setRecordsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [totalAmount, setTotalAmount] = useState(0);
   const [usingFallback, setUsingFallback] = useState(false);
 
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<IncomeCreate>();
+  const { register, handleSubmit, reset, setValue, formState: { errors, isSubmitting } } = useForm<IncomeCreate>();
 
   useEffect(() => {
     loadData();
@@ -50,6 +53,7 @@ export default function IncomePage() {
       ]);
 
       // Income
+      setRecordsFailed(incomeResult.status === 'rejected');
       if (incomeResult.status === 'fulfilled') {
         setIncomes(incomeResult.value.incomes);
         setTotalAmount(incomeResult.value.total_amount);
@@ -145,103 +149,97 @@ export default function IncomePage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
+      <div role="status" aria-label="Loading transactions" className="flex items-center justify-center h-64">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600"></div>
       </div>
     );
   }
 
+  const search = query.trim().toLowerCase();
+  const visibleRecords = incomes.filter(income =>
+    [income.category_name, income.is_anonymous ? 'Anonymous' : income.member_name, income.description,
+      income.reference_number, income.payment_method?.replace(/_/g, ' '), income.date]
+      .some(value => (value ?? '').toLowerCase().includes(search))
+  );
+
   return (
-    <div className="space-y-6">
-      {/* Connectivity Warning */}
-      {usingFallback && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-center gap-2 text-amber-800 text-sm">
-          <span className="font-medium">Offline mode:</span>
-          <span>Using default categories. Saved records will sync when the connection is restored.</span>
-          <button onClick={loadData} className="ml-auto text-amber-600 hover:text-amber-800 font-medium underline">
-            Retry
-          </button>
+    <div className={workspaceClass}>
+      <FinanceHeader title="Income" description="Review and record tithes, offerings and donations."
+        actions={<button type="button" onClick={openNewModal} className={heroActionClass}>
+          <PlusIcon className="h-5 w-5" aria-hidden="true" /> Record Income
+        </button>} />
+
+      {(usingFallback || recordsFailed) && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          <span>{recordsFailed ? 'Could not load the latest records.' : 'Default categories are shown because the church categories could not be loaded.'}</span>
+          <button type="button" onClick={loadData} className="font-semibold underline underline-offset-2">Retry</button>
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Income</h1>
-          <p className="text-gray-600">Track tithes, offerings, and donations</p>
-        </div>
-        <button onClick={openNewModal} className="btn-primary flex items-center gap-2">
-          <PlusIcon className="w-5 h-5" />
-          Record Income
-        </button>
-      </div>
+      <dl className="grid gap-3 sm:grid-cols-2">
+        <FinanceMetric label="Total Income" value={recordsFailed ? 'Unavailable' : formatCurrency(totalAmount)}
+          icon={ArrowDownLeftIcon} tone="teal" />
+        <FinanceMetric label="Transactions loaded" value={recordsFailed ? 'Unavailable' : String(incomes.length)} icon={ArrowDownLeftIcon} />
+      </dl>
 
-      {/* Summary Card */}
-      <div className="card bg-gradient-to-r from-green-500 to-green-600 text-white">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-green-100">Total Income</p>
-            <p className="text-3xl font-bold">{formatCurrency(totalAmount)}</p>
-          </div>
-          <div className="text-green-200">
-            {incomes.length} transactions
-          </div>
-        </div>
-      </div>
-
-      {/* Income Table */}
-      <div className="card p-0 overflow-hidden">
+      <section className={surfaceClass}>
+        <LedgerSearch title="Income register" query={query} onChange={setQuery} count={visibleRecords.length} total={incomes.length} />
         {incomes.length === 0 ? (
           <div className="p-12 text-center">
-            <p className="text-gray-500 mb-4">No income records yet</p>
+            <p className="mb-4 text-sm text-slate-600">{recordsFailed ? 'Records are unavailable.' : 'No income records yet.'}</p>
             <button onClick={openNewModal} className="btn-primary">
               Record your first income
             </button>
           </div>
+        ) : visibleRecords.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-600">
+            <p>No records match your search.</p>
+            <button type="button" onClick={() => setQuery('')} className="mt-2 font-semibold text-indigo-700 underline">Clear search</button>
+          </div>
         ) : (
-          <div className="table-container">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Category</th>
-                  <th>Donor</th>
-                  <th>Amount</th>
-                  <th>Method</th>
-                  <th>Actions</th>
+          <div className="overflow-x-auto rounded-b-2xl">
+            <table className="table finance-ledger" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader">Date</th>
+                  <th scope="col" role="columnheader">Category</th>
+                  <th scope="col" role="columnheader">Donor</th>
+                  <th scope="col" role="columnheader">Amount</th>
+                  <th scope="col" role="columnheader">Method</th>
+                  <th scope="col" role="columnheader">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-200">
-                {incomes.map((income) => (
-                  <tr key={income.id}>
-                    <td>{format(new Date(income.date), 'MMM dd, yyyy')}</td>
-                    <td>
-                      <span className="badge badge-info">{income.category_name}</span>
+              <tbody role="rowgroup" className="divide-y divide-gray-200">
+                {visibleRecords.map((income) => (
+                  <tr role="row" key={income.id}>
+                    <td role="cell" data-label="Date">{format(parseISO(income.date), 'd MMM yyyy')}</td>
+                    <td role="cell" data-label="Category">
+                      <span className="badge bg-teal-50 text-teal-900">{income.category_name}</span>
                     </td>
-                    <td>
+                    <td role="cell" data-label="Donor">
                       {income.is_anonymous ? (
                         <span className="text-gray-400 italic">Anonymous</span>
                       ) : (
                         income.member_name || '-'
                       )}
                     </td>
-                    <td className="font-semibold text-green-600">
+                    <td role="cell" data-label="Amount" className="font-semibold tabular-nums text-slate-950">
                       {formatCurrency(income.amount)}
                     </td>
-                    <td className="capitalize">{(income.payment_method || 'cash').replace('_', ' ')}</td>
-                    <td>
+                    <td role="cell" data-label="Method" className="capitalize">{(income.payment_method || 'cash').replace('_', ' ')}</td>
+                    <td role="cell" data-label="Actions">
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => handleEdit(income)}
-                          className="p-1 hover:bg-gray-100 rounded"
-                          title="Edit"
+                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-gray-100"
+                          aria-label="Edit income" title="Edit"
                         >
                           <PencilIcon className="w-4 h-4 text-gray-500" />
                         </button>
                         <button
                           onClick={() => handleDelete(income.id)}
-                          className="p-1 hover:bg-red-50 rounded"
-                          title="Delete"
+                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-red-50"
+                          aria-label="Delete income" title="Delete"
                         >
                           <TrashIcon className="w-4 h-4 text-red-500" />
                         </button>
@@ -253,129 +251,120 @@ export default function IncomePage() {
             </table>
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
-            <div className="p-6 border-b border-gray-200">
-              <h2 className="text-xl font-bold">
-                {editingId ? 'Edit Income' : 'Record Income'}
-              </h2>
-            </div>
-            
-            <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
-              <div>
-                <label className="label">Category *</label>
-                <select
-                  className={`input ${errors.category_id ? 'input-error' : ''}`}
-                  {...register('category_id', { required: 'Category is required', valueAsNumber: true })}
-                >
-                  <option value="">Select category</option>
-                  {categories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>{cat.name}</option>
-                  ))}
-                </select>
-                {errors.category_id && (
-                  <p className="text-red-500 text-sm mt-1">{errors.category_id.message}</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="label">Amount *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    className={`input ${errors.amount ? 'input-error' : ''}`}
-                    placeholder="0.00"
-                    {...register('amount', { required: 'Amount is required', valueAsNumber: true, min: 0.01 })}
-                  />
-                </div>
-                <div>
-                  <label className="label">Date *</label>
-                  <input
-                    type="date"
-                    className={`input ${errors.date ? 'input-error' : ''}`}
-                    {...register('date', { required: 'Date is required' })}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="label">Donor</label>
-                <select
-                  className="input"
-                  {...register('member_id', { valueAsNumber: true })}
-                >
-                  <option value="">Select donor (optional)</option>
-                  {members.map((member) => (
-                    <option key={member.id} value={member.id}>{member.full_name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  id="is_anonymous"
-                  className="rounded border-gray-300"
-                  {...register('is_anonymous')}
-                />
-                <label htmlFor="is_anonymous" className="text-sm text-gray-700">
-                  Anonymous donation
-                </label>
-              </div>
-
-              <div>
-                <label className="label">Payment Method</label>
-                <select className="input" {...register('payment_method')}>
-                  <option value="cash">Cash</option>
-                  <option value="check">Check</option>
-                  <option value="card">Card</option>
-                  <option value="bank_transfer">Bank Transfer</option>
-                  <option value="online">Online</option>
-                  <option value="other">Other</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="label">Reference Number</label>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="Check number, transaction ID, etc."
-                  {...register('reference_number')}
-                />
-              </div>
-
-              <div>
-                <label className="label">Description</label>
-                <textarea
-                  className="input"
-                  rows={2}
-                  placeholder="Additional notes..."
-                  {...register('description')}
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="btn-secondary"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary">
-                  {editingId ? 'Update' : 'Save'}
-                </button>
-              </div>
-            </form>
+      <FinanceDialog open={showModal} onClose={() => { if (!isSubmitting) setShowModal(false); }}
+        title={editingId ? 'Edit Income' : 'Record Income'}>
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 p-5 sm:p-6">
+          <div>
+            <label className="label" htmlFor="income-category_id">Category *</label>
+            <select id="income-category_id"
+              className={`input ${errors.category_id ? 'input-error' : ''}`}
+              {...register('category_id', { required: 'Category is required', valueAsNumber: true })}
+            >
+              <option value="">Select category</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>{cat.name}</option>
+              ))}
+            </select>
+            {errors.category_id && (
+              <p className="text-red-500 text-sm mt-1">{errors.category_id.message}</p>
+            )}
           </div>
-        </div>
-      )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="income-amount">Amount *</label>
+              <input id="income-amount"
+                type="number"
+                step="0.01"
+                className={`input ${errors.amount ? 'input-error' : ''}`}
+                placeholder="0.00"
+                {...register('amount', { required: 'Amount is required', valueAsNumber: true, min: 0.01 })}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="income-date">Date *</label>
+              <input id="income-date"
+                type="date"
+                className={`input ${errors.date ? 'input-error' : ''}`}
+                {...register('date', { required: 'Date is required' })}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="label" htmlFor="income-member_id">Donor</label>
+            <select id="income-member_id"
+              className="input"
+              {...register('member_id', { valueAsNumber: true })}
+            >
+              <option value="">Select donor (optional)</option>
+              {members.map((member) => (
+                <option key={member.id} value={member.id}>{member.full_name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="is_anonymous"
+              className="rounded border-gray-300"
+              {...register('is_anonymous')}
+            />
+            <label htmlFor="is_anonymous" className="text-sm text-gray-700">
+              Anonymous donation
+            </label>
+          </div>
+
+          <div>
+            <label className="label" htmlFor="income-payment_method">Payment Method</label>
+            <select id="income-payment_method" className="input" {...register('payment_method')}>
+              <option value="cash">Cash</option>
+              <option value="check">Check</option>
+              <option value="card">Card</option>
+              <option value="bank_transfer">Bank Transfer</option>
+              <option value="online">Online</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="label" htmlFor="income-reference_number">Reference Number</label>
+            <input id="income-reference_number"
+              type="text"
+              className="input"
+              placeholder="Check number, transaction ID, etc."
+              {...register('reference_number')}
+            />
+          </div>
+
+          <div>
+            <label className="label" htmlFor="income-description">Description</label>
+            <textarea id="income-description"
+              className="input"
+              rows={2}
+              placeholder="Additional notes..."
+              {...register('description')}
+            />
+          </div>
+
+          <div className="flex justify-end gap-3 pt-4">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => setShowModal(false)}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={isSubmitting} className="btn-primary">
+              {isSubmitting ? 'Saving…' : editingId ? 'Update' : 'Save'}
+            </button>
+          </div>
+        </form>
+      </FinanceDialog>
     </div>
   );
 }
