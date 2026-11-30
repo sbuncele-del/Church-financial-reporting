@@ -27,8 +27,9 @@ type PageResult = { items: ReportRow[]; has_more: boolean };
 type Panel = 'new' | 'edit' | 'detail' | Exclude<Action, 'edit'>;
 const period = (report: ReportRow) => `${dateLabel(report.period_start)} – ${dateLabel(report.period_end)}`;
 
-export default function CouncilReporting({ embedded = false }: { embedded?: boolean }) {
-  const [context, setContext] = useState<Context | null>(null);
+export default function CouncilReporting({ embedded = false, providedContext }: { embedded?: boolean; providedContext?: Context | null }) {
+  const [loadedContext, setContext] = useState<Context | null>(null);
+  const context = providedContext ?? loadedContext;
   const [contextError, setContextError] = useState('');
   const [contextRetry, setContextRetry] = useState(0);
   const [page, setPage] = useState(1);
@@ -44,13 +45,14 @@ export default function CouncilReporting({ embedded = false }: { embedded?: bool
   const level = ROLE_OPTIONS.find(item => item.id === assignment?.role);
 
   useEffect(() => {
+    if (providedContext) return;
     const controller = new AbortController();
     api.get<Context>('/dod/context', { signal: controller.signal }).then(
       ({ data }) => setContext(data),
       error => { if (!controller.signal.aborted) setContextError(errorMessage(error)); },
     );
     return () => controller.abort();
-  }, [contextRetry]);
+  }, [contextRetry, providedContext]);
 
   useEffect(() => {
     if (!assignment) return;
@@ -90,11 +92,10 @@ export default function CouncilReporting({ embedded = false }: { embedded?: bool
         const fields: ReportInput = {
           title: String(values.get('title')), body: String(values.get('body')),
           month: panel === 'edit' ? report!.period_start.slice(0, 7) : String(values.get('month')),
-          income: String(values.get('income')), expenses: String(values.get('expenses')),
         };
         if (panel === 'new') await api.post('/dod/reports', fields);
         else await api.put(`/dod/reports/${report?.id}`, { ...fields, version: report?.version });
-        setNotice('Draft saved.');
+        setNotice('Report details saved.');
       } else if (report) {
         await api.post(`/dod/reports/${report.id}/action`, {
           version: report.version, action: panel, note: values.get('note'),
@@ -136,7 +137,7 @@ export default function CouncilReporting({ embedded = false }: { embedded?: bool
         </div>
         {assignment?.role === 'operations' && <button type="button" onClick={() => { setReport(null); choose('new'); }}
           className="btn-primary inline-flex items-center gap-2">
-          <PlusIcon className="h-5 w-5" aria-hidden="true" /> New report
+          <PlusIcon className="h-5 w-5" aria-hidden="true" /> Prepare monthly report
         </button>}
       </div>
 
@@ -181,7 +182,7 @@ export default function CouncilReporting({ embedded = false }: { embedded?: bool
       {notice && <p role="status" className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900">{notice}</p>}
 
       <FinanceDialog open={panel !== null} onClose={() => { if (!busy) setPanel(null); }}
-        title={panel === 'new' ? 'New report' : panel === 'detail' || !panel ? 'Council report' : labelFor(panel)}>
+        title={panel === 'new' ? 'Prepare monthly report' : panel === 'detail' || !panel ? 'Council report' : labelFor(panel)}>
         <div className="space-y-4 p-5 sm:p-6">
           {detailError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{detailError}</p>}
           {panel === 'detail' && (report ? (
@@ -192,6 +193,20 @@ export default function CouncilReporting({ embedded = false }: { embedded?: bool
                 <p className="mt-1 text-sm font-medium text-slate-700">{reportStatus(report)}</p>
               </div>
               <p className="text-sm text-slate-700">Income {currencyLabel(report.income, report.currency)} · Expenses {currencyLabel(report.expenses, report.currency)}</p>
+              {report.ledger_backed && <p className="text-xs text-slate-600">Totals calculated from the centre’s Income and Expenses.</p>}
+              {report.entries && <section className="rounded-lg border border-slate-200 p-3">
+                <h3 className="font-semibold">Transactions in this report</h3>
+                {!report.entries.length && <p className="mt-1 text-sm text-slate-600">No entries were recorded for this month.</p>}
+                <ul className="mt-1 divide-y divide-slate-100 text-sm">
+                  {report.entries.map(entry => <li key={`${entry.kind}-${entry.id}`} className="flex flex-wrap items-start justify-between gap-2 py-2">
+                    <div className="min-w-0"><p className="break-words font-medium">{entry.kind} · {entry.category ?? 'Uncategorised'}</p>
+                      <p className="text-xs text-slate-600">{dateLabel(entry.date)} · Entry #{entry.id}</p>
+                      {entry.description && <p className="break-words text-xs text-slate-600">{entry.description}</p>}
+                    </div>
+                    <span className="tabular-nums">{currencyLabel(entry.amount, report.currency)}</span>
+                  </li>)}
+                </ul>
+              </section>}
               {report.bank_reference && <div className="rounded-lg border border-slate-200 p-3 text-sm text-slate-700">
                 <p className="font-semibold">Bank reconciliation</p>
                 <p className="break-words">Statement reference {report.bank_reference}</p>
@@ -224,14 +239,7 @@ export default function CouncilReporting({ embedded = false }: { embedded?: bool
               {panel === 'new' && <label className="space-y-1 text-sm font-medium">Reporting month
                 <input name="month" type="month" className="input" required />
               </label>}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-sm font-medium">Income{assignment?.currency ? ` (${assignment.currency})` : ''}
-                  <input name="income" type="number" min="0" step="0.0001" className="input" required defaultValue={report?.income} />
-                </label>
-                <label className="space-y-1 text-sm font-medium">Expenses{assignment?.currency ? ` (${assignment.currency})` : ''}
-                  <input name="expenses" type="number" min="0" step="0.0001" className="input" required defaultValue={report?.expenses} />
-                </label>
-              </div>
+              <p className="text-sm text-slate-600">Financial totals come from the Income and Expenses recorded for this centre and month.</p>
               <label className="space-y-1 text-sm font-medium">Report summary
                 <textarea name="body" className="input" rows={6} required maxLength={20000} defaultValue={report?.body} />
               </label>

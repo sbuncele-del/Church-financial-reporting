@@ -14,7 +14,7 @@ PARENTS = {"local": "national", "national": "global", "global": "apostles"}
 SCOPE_COLUMN = {"local": "local_id", "national": "national_id", "global": "global_id", "apostles": "apostles_id"}
 REPORT_FIELDS = """r.id, r.title, r.period_start, r.period_end, r.stage, r.closed,
     r.last_action, r.version, r.updated_at, n.name AS origin, r.centre_id,
-    r.local_id, r.national_id, r.global_id, r.apostles_id, r.income, r.expenses,
+    r.local_id, r.national_id, r.global_id, r.apostles_id, r.income, r.expenses, r.ledger_backed,
     c.name AS centre, c.responsibility, c.currency"""
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS dod_nodes (
@@ -132,13 +132,23 @@ class DODError(Exception):
 
 
 def _initialize(cur):
+    cur.execute("SELECT to_regclass('dod_linked_expense_report') AS existing")
+    if cur.fetchone()["existing"]:
+        return
+    cur.execute("SELECT pg_advisory_xact_lock(1331630097)")
     cur.execute("SELECT to_regclass('dod_nudges') AS existing")
     if not cur.fetchone()["existing"]:
-        cur.execute("SELECT pg_advisory_xact_lock(1331630097)")
-        cur.execute("SELECT to_regclass('dod_nudges') AS existing")
-        if not cur.fetchone()["existing"]:
-            cur.execute(SCHEMA)
-            cur.execute(SCHEMA_V2)
+        cur.execute(SCHEMA)
+        cur.execute(SCHEMA_V2)
+    cur.execute("""
+        ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS ledger_backed BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE income_entries ADD COLUMN IF NOT EXISTS dod_report_id INTEGER REFERENCES dod_reports(id);
+        ALTER TABLE income_entries ADD COLUMN IF NOT EXISTS captured_by INTEGER;
+        ALTER TABLE expense_entries ADD COLUMN IF NOT EXISTS dod_report_id INTEGER REFERENCES dod_reports(id);
+        ALTER TABLE expense_entries ADD COLUMN IF NOT EXISTS captured_by INTEGER;
+        CREATE INDEX IF NOT EXISTS dod_linked_income_report ON income_entries (dod_report_id);
+        CREATE INDEX IF NOT EXISTS dod_linked_expense_report ON expense_entries (dod_report_id);
+    """)
 
 
 def _authenticate(cur, header):
@@ -220,13 +230,6 @@ def _money(data, key, *, signed=False):
     return amount
 
 
-def _report_input(data):
-    start = _month(data.get("month"))
-    end = start.replace(day=monthrange(start.year, start.month)[1])
-    return (_text(data, "title", 150), _text(data, "body", 20000),
-            start, end, _money(data, "income"), _money(data, "expenses"))
-
-
 def _scope(assignment, user):
     role = assignment["role"]
     node = assignment["node_id"]
@@ -277,10 +280,9 @@ def _event(cur, report_id, user, from_stage, to_stage, action, note=None):
     """, (report_id, user["id"], actor, from_stage, to_stage, action, note))
 
 
-def _create_report(cur, assignment, user, data):
+def _monthly_report(cur, assignment, user, start, title=None, body=None):
     if assignment["role"] != "operations":
-        raise DODError("Only Operations can start reports.", 403)
-    fields = _report_input(data)
+        raise DODError("Only the assigned capturer can prepare a centre report.", 403)
     cur.execute(f"""
         SELECT l.id AS local_id, n.id AS national_id, g.id AS global_id, a.id AS apostles_id, c.starts_on
         FROM {BRANCH}
@@ -289,16 +291,58 @@ def _create_report(cur, assignment, user, data):
     chain = cur.fetchone()
     if not chain:
         raise DODError("The reporting branch is incomplete.", 409)
-    if fields[2] < chain["starts_on"]:
+    if start < chain["starts_on"]:
         raise DODError("This reporting month precedes the centre’s reporting start.")
+    end = start.replace(day=monthrange(start.year, start.month)[1])
     cur.execute("""
         INSERT INTO dod_reports (author_id, local_id, national_id, global_id, apostles_id,
-                                 centre_id, title, body, period_start, period_end, income, expenses)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
-    """, (user["id"], *(chain[key] for key in SCOPE_COLUMN.values()), assignment["centre_id"], *fields))
-    report_id = cur.fetchone()["id"]
-    _event(cur, report_id, user, 0, 0, "draft")
-    return {"id": report_id}, 201
+                                 centre_id, title, body, period_start, period_end, income, expenses, ledger_backed)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, 0, TRUE)
+        ON CONFLICT (centre_id, period_start) DO NOTHING RETURNING id
+    """, (user["id"], *(chain[key] for key in SCOPE_COLUMN.values()), assignment["centre_id"],
+          title or start.strftime('%B %Y financial report'), body or "Monthly totals from centre Income and Expenses.", start, end))
+    created = cur.fetchone()
+    if created:
+        _event(cur, created["id"], user, 0, 0, "draft")
+    cur.execute("""
+        SELECT id, stage, last_action, closed, ledger_backed, author_id, period_start
+        FROM dod_reports WHERE centre_id = %s AND period_start = %s FOR UPDATE
+    """, (assignment["centre_id"], start))
+    return cur.fetchone(), bool(created)
+
+
+def _create_report(cur, assignment, user, data):
+    month = _month(data.get("month"))
+    report, created = _monthly_report(cur, assignment, user, month, _text(data, "title", 150), _text(data, "body", 20000))
+    if not created:
+        raise DODError("This centre already has a report for that month. Open it from your reports list.", 409)
+    return {"id": report["id"]}, 201
+
+
+def _ledger_editable(report):
+    return report["ledger_backed"] and report["stage"] == 0 and report["last_action"] != "send_review" and not report["closed"]
+
+
+def _refresh_totals(cur, report_id):
+    cur.execute("""
+        UPDATE dod_reports SET
+            income = (SELECT COALESCE(SUM(amount), 0) FROM income_entries WHERE dod_report_id = %s),
+            expenses = (SELECT COALESCE(SUM(amount), 0) FROM expense_entries WHERE dod_report_id = %s),
+            version = version + 1, updated_at = NOW()
+        WHERE id = %s
+    """, (report_id, report_id, report_id))
+
+
+def _report_entries(cur, report_id):
+    cur.execute("""
+        SELECT ie.id, ie.date, ie.amount, ie.description, ic.name AS category, 'Income' AS kind
+        FROM income_entries ie LEFT JOIN income_categories ic ON ic.id = ie.category_id WHERE ie.dod_report_id = %s
+        UNION ALL
+        SELECT ee.id, ee.date, ee.amount, ee.description, ec.name AS category, 'Expense' AS kind
+        FROM expense_entries ee LEFT JOIN expense_categories ec ON ec.id = ee.category_id WHERE ee.dod_report_id = %s
+        ORDER BY date, kind, id
+    """, (report_id, report_id))
+    return cur.fetchall()
 
 
 def _change_report(cur, scope, params, assignment, user, report_id, data, edit=False):
@@ -310,16 +354,20 @@ def _change_report(cur, scope, params, assignment, user, report_id, data, edit=F
         raise DODError("This action is unavailable at the current reporting level.", 403)
     stage = report["stage"]
     if edit:
-        fields = _report_input(data)
-        if fields[2] != report["period_start"]:
-            raise DODError("The reporting month is fixed once the draft is created.")
         cur.execute("""
-            UPDATE dod_reports SET title = %s, body = %s, income = %s, expenses = %s,
+            UPDATE dod_reports SET title = %s, body = %s,
                 version = version + 1, updated_at = NOW() WHERE id = %s
-        """, (fields[0], fields[1], fields[4], fields[5], report_id))
+        """, (_text(data, "title", 150), _text(data, "body", 20000), report_id))
         _event(cur, report_id, user, stage, stage, action)
     else:
         if action == "reconcile":
+            cur.execute("""
+                SELECT 1 FROM income_entries WHERE dod_report_id = %s AND captured_by = %s
+                UNION ALL SELECT 1 FROM expense_entries WHERE dod_report_id = %s AND captured_by = %s
+                LIMIT 1
+            """, (report_id, user["id"], report_id, user["id"]))
+            if cur.fetchone():
+                raise DODError("A reviewer cannot reconcile entries they captured.", 403)
             reference = _text(data, "bank_reference", 160)
             bank = _money(data, "bank_movement", signed=True)
             adjustments = _money(data, "reconciling_items", signed=True)
@@ -341,8 +389,208 @@ def _change_report(cur, scope, params, assignment, user, report_id, data, edit=F
               reconciled_by = CASE WHEN %s = 0 THEN NULL ELSE reconciled_by END,
               version = version + 1, updated_at = NOW() WHERE id = %s
         """, (next_stage, action == "direction", action, next_stage, next_stage, next_stage, next_stage, report_id))
+        if stage == 1 and action in ("forward", "return"):
+            cur.execute("UPDATE expense_entries SET is_approved = %s WHERE dod_report_id = %s", (action == "forward", report_id))
         _event(cur, report_id, user, stage, next_stage, action, note)
     return {"id": report_id, "version": report["version"] + 1}, 200
+
+
+LEDGER_PATH = re.compile(r"^/api/v1/finance/(income|expenses)(?:/([1-9][0-9]{0,9}))?$")
+_FIELDS = {
+    "income": {"category_id", "amount", "description", "date", "payment_method", "member_id", "is_anonymous", "reference_number"},
+    "expenses": {"category_id", "amount", "description", "date", "payment_method", "payee_name", "payee_type",
+                 "reference_number", "invoice_number", "is_approved"},
+}
+_TEXT_LIMITS = {"description": 10000, "payment_method": 50, "reference_number": 100,
+                "invoice_number": 100, "payee_name": 255, "payee_type": 100}
+
+
+def finance_access(cur, authorization):
+    user = _authenticate(cur, authorization)
+    _initialize(cur)
+    return user, _assignment(cur, user)
+
+
+def centre_finance_only(assignment):
+    return bool(assignment and assignment["role"] in ("operations", "reconciler"))
+
+
+def _ledger_values(cur, kind, data, church_id, create):
+    fields = {key: data[key] for key in _FIELDS[kind] if key in data}
+    if create:
+        fields.setdefault("date", date.today().isoformat())
+        fields.setdefault("payment_method", "cash" if kind == "income" else "check")
+        if "amount" not in fields or "category_id" not in fields:
+            raise DODError("Amount and category are required.")
+    if "date" in fields:
+        try:
+            fields["date"] = date.fromisoformat(fields["date"])
+        except (ValueError, TypeError):
+            raise DODError("Enter a valid transaction date.")
+    if "amount" in fields:
+        amount = _money({"amount": str(fields["amount"])}, "amount")
+        if not 0 < amount <= Decimal("999999999.99") or amount != amount.quantize(Decimal("0.01")):
+            raise DODError("Enter a positive amount with up to two decimal places.")
+        fields["amount"] = amount
+    if "category_id" in fields:
+        category = _id(fields, "category_id")
+        categories = "income_categories" if kind == "income" else "expense_categories"
+        cur.execute(f"SELECT id FROM {categories} WHERE id = %s AND church_id = %s", (category, church_id))
+        if not cur.fetchone():
+            raise DODError("Choose a category belonging to this church.")
+    if fields.get("member_id") is not None:
+        cur.execute("SELECT id FROM members WHERE id = %s AND church_id = %s", (_id(fields, "member_id"), church_id))
+        if not cur.fetchone():
+            raise DODError("Choose a donor belonging to this church.")
+    for key, maximum in _TEXT_LIMITS.items():
+        if key in fields and fields[key] is not None:
+            if not isinstance(fields[key], str) or len(fields[key]) > maximum or "\x00" in fields[key]:
+                raise DODError(f"Enter a valid {key.replace('_', ' ')}.")
+    for key in ("is_anonymous", "is_approved"):
+        if key in fields and type(fields[key]) is not bool:
+            raise DODError(f"Invalid {key.replace('_', ' ')} setting.")
+    return fields
+
+
+def _ledger(cur, method, route, query, data, user, assignment):
+    kind, raw_id = route.groups()
+    table, categories = ("income_entries", "income_categories") if kind == "income" else ("expense_entries", "expense_categories")
+    church_id = user["church_id"]
+    if church_id is None:
+        raise DODError("Transaction access requires a local church account.", 403)
+    role = assignment["role"] if assignment else None
+    if method == "GET":
+        filters = ["e.church_id = %s"]
+        params = [church_id]
+        if role == "operations":
+            filters += ["r.centre_id = %s", "e.captured_by = %s"]
+            params += [assignment["centre_id"], user["id"]]
+        elif role == "reconciler":
+            filters += ["r.centre_id = %s", "(r.stage >= 1 OR r.last_action = 'send_review')"]
+            params += [assignment["centre_id"]]
+        else:
+            filters += ["(e.dod_report_id IS NULL OR r.reconciled_by IS NOT NULL)"]
+        if raw_id:
+            filters += ["e.id = %s"]
+            params += [int(raw_id)]
+        for key, column, comparison in (("start_date", "date", ">="), ("end_date", "date", "<="),
+                                         ("category_id", "category_id", "="), ("member_id", "member_id", "="),
+                                         ("is_approved", "is_approved", "=")):
+            if key in query and (key in ("start_date", "end_date", "category_id") or column in _FIELDS[kind]):
+                filters.append(f"e.{column} {comparison} %s")
+                params.append(query[key][0])
+        cur.execute(f"""
+            SELECT e.*, category.name AS category_name, c.currency AS reporting_currency,
+                   CASE WHEN e.dod_report_id IS NULL THEN %s
+                        WHEN %s AND e.captured_by = %s THEN r.stage = 0 AND r.last_action <> 'send_review' AND NOT r.closed
+                        ELSE FALSE END AS can_edit
+            FROM {table} e LEFT JOIN {categories} category ON category.id = e.category_id
+            LEFT JOIN dod_reports r ON r.id = e.dod_report_id
+            LEFT JOIN dod_centres c ON c.id = r.centre_id
+            WHERE {" AND ".join(filters)} ORDER BY e.date DESC, e.id DESC
+        """, (user["role"] in ("admin", "finance"), role == "operations", user["id"], *params))
+        records = cur.fetchall()
+        if raw_id and not records:
+            raise DODError("Transaction not found.", 404)
+        return (records[0] if raw_id else records), 200
+
+    if role == "reconciler" or (role != "operations" and user["role"] not in ("admin", "finance")):
+        raise DODError("This account cannot change transactions.", 403)
+    if role == "operations" and "is_approved" in data:
+        raise DODError("The capturer cannot approve a centre transaction.", 403)
+    if method == "POST" and raw_id is None:
+        fields = _ledger_values(cur, kind, data, church_id, create=True)
+        report = None
+        if role == "operations":
+            report, _ = _monthly_report(cur, assignment, user, fields["date"].replace(day=1))
+            if not report["ledger_backed"]:
+                raise DODError("This month has an earlier manually prepared report. Record linked transactions in the next reporting month.", 409)
+            if not _ledger_editable(report):
+                raise DODError("This month is in review or closed. Entries can change once it is returned.", 409)
+            fields.update(dod_report_id=report["id"], captured_by=user["id"])
+        if kind == "expenses":
+            fields["is_approved"] = role != "operations"
+        fields["church_id"] = church_id
+        cur.execute(f"INSERT INTO {table} ({', '.join(fields)}) VALUES ({', '.join(['%s'] * len(fields))}) RETURNING *",
+                    tuple(fields.values()))
+        entry = cur.fetchone()
+        if report:
+            _refresh_totals(cur, report["id"])
+        return entry, 201
+
+    if method not in ("PUT", "DELETE") or not raw_id:
+        raise DODError("Transaction route not found.", 404)
+    row_id = int(raw_id)
+    cur.execute(f"SELECT dod_report_id, captured_by FROM {table} WHERE id = %s AND church_id = %s", (row_id, church_id))
+    entry = cur.fetchone()
+    if not entry:
+        raise DODError("Transaction not found.", 404)
+    report = None
+    if role == "operations":
+        if entry["captured_by"] != user["id"] or entry["dod_report_id"] is None:
+            raise DODError("Transaction not found.", 404)
+        cur.execute("""
+            SELECT id, period_start, stage, last_action, closed, ledger_backed
+            FROM dod_reports WHERE id = %s AND centre_id = %s FOR UPDATE
+        """, (entry["dod_report_id"], assignment["centre_id"]))
+        report = cur.fetchone()
+        if not report:
+            raise DODError("Transaction not found.", 404)
+        if not _ledger_editable(report):
+            raise DODError("This month is in review or closed. Entries can change once it is returned.", 409)
+    elif entry["dod_report_id"] is not None:
+        raise DODError("This entry is governed by its centre reporting workflow.", 403)
+
+    if method == "DELETE":
+        cur.execute(f"DELETE FROM {table} WHERE id = %s AND church_id = %s RETURNING id", (row_id, church_id))
+        changed = cur.fetchone()
+    else:
+        fields = _ledger_values(cur, kind, data, church_id, create=False)
+        if not fields:
+            raise DODError("No transaction fields to update.")
+        if report and "date" in fields and fields["date"].replace(day=1) != report["period_start"]:
+            raise DODError("A linked entry must stay in its reporting month. Record it in the correct month after removing the original.")
+        cur.execute(f"UPDATE {table} SET {', '.join(field + ' = %s' for field in fields)} WHERE id = %s AND church_id = %s RETURNING *",
+                    (*fields.values(), row_id, church_id))
+        changed = cur.fetchone()
+    if not changed:
+        raise DODError("Transaction not found.", 404)
+    if report:
+        _refresh_totals(cur, report["id"])
+    return (changed if method == "PUT" else {"deleted": True}), 200
+
+
+def serve_ledger(handler, method, route, query, get_db, get_cursor):
+    from psycopg2 import DataError, IntegrityError
+
+    authorization = handler.headers.get("Authorization", "")
+    if not authorization.startswith("Bearer ") or not authorization[7:].strip():
+        handler.send_json({"error": "Sign in to open the transaction register."}, 401)
+        return
+    if method in ("POST", "PUT"):
+        length = handler.headers.get("Content-Length", "")
+        if not length.isdigit() or int(length) > 100000:
+            handler.send_json({"error": "Invalid transaction request size."}, 400)
+            return
+    conn = get_db()
+    if not conn:
+        handler.send_json({"error": "The transaction register is unavailable."}, 503)
+        return
+    try:
+        with closing(conn), conn, get_cursor(conn) as cur:
+            user, assignment = finance_access(cur, authorization)
+            data = handler.get_body() if method in ("POST", "PUT") else {}
+            if not isinstance(data, dict):
+                raise DODError("Invalid transaction body.")
+            payload, status = _ledger(cur, method, route, query, data, user, assignment)
+    except DODError as error:
+        payload, status = {"error": str(error)}, error.status
+    except (DataError, IntegrityError):
+        payload, status = {"error": "Invalid transaction fields or references."}, 400
+    except Exception as error:
+        logging.error("Transaction register request failed (%s)", type(error).__name__)
+        payload, status = {"error": "The transaction could not be processed."}, 500
+    handler.send_json(payload, status)
 
 
 NUDGE_TARGETS = {
@@ -690,6 +938,8 @@ def _dispatch(cur, method, route, query, data, user, hash_password):
                 FROM dod_events WHERE report_id = %s ORDER BY id DESC
             """, (report_id,))
             history = cur.fetchall()
+            if report["ledger_backed"] and assignment["role"] in ("reconciler", "local"):
+                report["entries"] = _report_entries(cur, report_id)
             if assignment["role"] not in ("operations", "reconciler", "local"):
                 for field in ("bank_reference", "bank_movement", "reconciling_items"):
                     report.pop(field, None)
