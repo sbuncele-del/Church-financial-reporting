@@ -6,7 +6,8 @@
   "installCommand": "echo 'skip root install'",
   "functions": {
     "api/index.py": {
-      "runtime": "@vercel/python@4.5.0"
+      "runtime": "@vercel/python@4.5.0",
+      "includeFiles": "church_dod.py"
     }
   },
   "headers": [

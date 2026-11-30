@@ -15,6 +15,7 @@ import Register from './pages/auth/Register'
 
 // Dashboard Pages
 import ChurchDashboard from './pages/ChurchDashboard'
+import DODWorkspace from './pages/dod/DODWorkspace'
 import Settings from './pages/Settings'
 import Users from './pages/settings/Users'
 import Help from './pages/Help'
@@ -62,7 +63,7 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuthStore()
 
   if (isAuthenticated) {
-    return <Navigate to={user?.role === 'super_admin' ? '/platform' : '/dashboard'} replace />
+    return <Navigate to={user?.role === 'super_admin' ? '/platform' : user?.church_id ? '/dashboard' : '/dod'} replace />
   }
 
   return <>{children}</>
@@ -109,6 +110,7 @@ function App() {
         <ProtectedRoute><DashboardLayout /></ProtectedRoute>
       }>
         <Route path="/dashboard" element={<ChurchDashboard />} />
+        <Route path="/dod" element={<DODWorkspace />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/settings/users" element={<Users />} />
         <Route path="/help" element={<Help />} />
