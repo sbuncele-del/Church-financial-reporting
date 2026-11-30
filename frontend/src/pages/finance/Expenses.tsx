@@ -6,7 +6,8 @@ import { ArrowUpRightIcon, PlusIcon, TrashIcon, PencilIcon, CheckIcon } from '@h
 import { financeService } from '../../services/financeService';
 import { useAuthStore } from '../../stores/authStore';
 import { FinanceDialog, FinanceHeader, FinanceMetric, LedgerSearch, heroActionClass, surfaceClass, workspaceClass } from './FinanceWorkspace';
-import { formatCurrency } from '../../utils/currency';
+import { currencyLabel } from '../dod/model';
+import { useReportingContext } from '../dod/useReportingContext';
 import type { Expense, ExpenseCategory, ExpenseCreate } from '../../types';
 
 // Fallback categories when backend is unreachable
@@ -33,6 +34,9 @@ const FALLBACK_EXPENSE_CATEGORIES: ExpenseCategory[] = [
 export default function ExpensesPage() {
   const { user } = useAuthStore();
   const canApprove = user?.role === 'admin' || user?.role === 'finance';
+  const reporting = useReportingContext();
+  const assignment = reporting.context?.assignment;
+  const mayCapture = assignment?.role === 'operations' || (assignment?.role !== 'reconciler' && (user?.role === 'admin' || user?.role === 'finance'));
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [query, setQuery] = useState('');
@@ -40,7 +44,6 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [totalAmount, setTotalAmount] = useState(0);
   const [usingFallback, setUsingFallback] = useState(false);
 
   const { register, handleSubmit, reset, setValue, formState: { errors, isSubmitting } } = useForm<ExpenseCreate>();
@@ -61,7 +64,6 @@ export default function ExpensesPage() {
       setRecordsFailed(expenseResult.status === 'rejected');
       if (expenseResult.status === 'fulfilled') {
         setExpenses(expenseResult.value.expenses);
-        setTotalAmount(expenseResult.value.total_amount);
       } else {
         console.error('[Expenses Page] Failed to load expenses:', expenseResult.reason);
       }
@@ -167,10 +169,17 @@ export default function ExpensesPage() {
       .some(value => (value ?? '').toLowerCase().includes(search))
   );
 
+  const totals = new Map<string, number>();
+  for (const entry of expenses) {
+    const currency = entry.reporting_currency ?? 'ZAR';
+    totals.set(currency, (totals.get(currency) ?? 0) + Math.round(Number(entry.amount) * 100));
+  }
+  if (!totals.size) totals.set(assignment?.currency ?? 'ZAR', 0);
+
   return (
     <div className={workspaceClass}>
-      <FinanceHeader title="Expenses" description="Review spending, record payments and track approvals."
-        actions={<button type="button" onClick={openNewModal} className={heroActionClass}>
+      <FinanceHeader title="Expenses" description={assignment?.centre ? `${assignment.centre} · ${assignment.responsibility}` : 'Review spending, record payments and track approvals.'}
+        actions={mayCapture && !reporting.loading && <button type="button" onClick={openNewModal} className={heroActionClass}>
           <PlusIcon className="h-5 w-5" aria-hidden="true" /> Record Expense
         </button>} />
 
@@ -182,7 +191,7 @@ export default function ExpensesPage() {
       )}
 
       <dl className="grid gap-3 sm:grid-cols-2">
-        <FinanceMetric label="Total Expenses" value={recordsFailed ? 'Unavailable' : formatCurrency(totalAmount)}
+        <FinanceMetric label="Total Expenses" value={recordsFailed ? 'Unavailable' : [...totals].map(([currency, amount]) => currencyLabel(String(amount / 100), currency)).join(' · ')}
           icon={ArrowUpRightIcon} tone="rose" />
         <FinanceMetric label="Transactions loaded" value={recordsFailed ? 'Unavailable' : String(expenses.length)} icon={ArrowUpRightIcon} />
       </dl>
@@ -192,9 +201,9 @@ export default function ExpensesPage() {
         {expenses.length === 0 ? (
           <div className="p-12 text-center">
             <p className="mb-4 text-sm text-slate-600">{recordsFailed ? 'Records are unavailable.' : 'No expense records yet.'}</p>
-            <button onClick={openNewModal} className="btn-primary">
+            {mayCapture && <button onClick={openNewModal} className="btn-primary">
               Record your first expense
-            </button>
+            </button>}
           </div>
         ) : visibleRecords.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-600">
@@ -233,7 +242,7 @@ export default function ExpensesPage() {
                       {(expense.payment_method || '—').replace('_', ' ')}
                     </td>
                     <td role="cell" data-label="Amount" className="font-semibold tabular-nums text-slate-950">
-                      {formatCurrency(expense.amount)}
+                      {currencyLabel(String(expense.amount), expense.reporting_currency ?? 'ZAR')}
                     </td>
                     <td role="cell" data-label="Status">
                       {expense.is_approved ? (
@@ -246,7 +255,7 @@ export default function ExpensesPage() {
                     </td>
                     <td role="cell" data-label="Actions">
                       <div className="flex items-center gap-2">
-                        {canApprove && !expense.is_approved && (
+                        {canApprove && !expense.dod_report_id && expense.can_edit !== false && !expense.is_approved && (
                           <button
                             onClick={() => handleApprove(expense.id)}
                             className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-green-50"
@@ -255,20 +264,22 @@ export default function ExpensesPage() {
                             <CheckIcon className="w-4 h-4 text-green-600" />
                           </button>
                         )}
-                        <button
-                          onClick={() => handleEdit(expense)}
-                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-gray-100"
-                          aria-label="Edit expense" title="Edit"
-                        >
-                          <PencilIcon className="w-4 h-4 text-gray-500" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(expense.id)}
-                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-red-50"
-                          aria-label="Delete expense" title="Delete"
-                        >
-                          <TrashIcon className="w-4 h-4 text-red-500" />
-                        </button>
+                        {expense.can_edit !== false && mayCapture && <>
+                          <button
+                            onClick={() => handleEdit(expense)}
+                            className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-gray-100"
+                            aria-label="Edit expense" title="Edit"
+                          >
+                            <PencilIcon className="w-4 h-4 text-gray-500" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(expense.id)}
+                            className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-red-50"
+                            aria-label="Delete expense" title="Delete"
+                          >
+                            <TrashIcon className="w-4 h-4 text-red-500" />
+                          </button>
+                        </>}
                       </div>
                     </td>
                   </tr>

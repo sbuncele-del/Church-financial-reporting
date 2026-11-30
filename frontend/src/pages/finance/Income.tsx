@@ -1,3 +1,4 @@
+import { useAuthStore } from '../../stores/authStore';
 import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { format, parseISO } from 'date-fns';
@@ -6,7 +7,8 @@ import { ArrowDownLeftIcon, PlusIcon, TrashIcon, PencilIcon } from '@heroicons/r
 import { financeService } from '../../services/financeService';
 import { memberService } from '../../services/memberService';
 import { FinanceDialog, FinanceHeader, FinanceMetric, LedgerSearch, heroActionClass, surfaceClass, workspaceClass } from './FinanceWorkspace';
-import { formatCurrency } from '../../utils/currency';
+import { currencyLabel } from '../dod/model';
+import { useReportingContext } from '../dod/useReportingContext';
 import type { Income, IncomeCategory, MemberSummary, IncomeCreate } from '../../types';
 
 // Fallback categories when backend is unreachable
@@ -24,6 +26,10 @@ const FALLBACK_INCOME_CATEGORIES: IncomeCategory[] = [
 ];
 
 export default function IncomePage() {
+  const user = useAuthStore(state => state.user);
+  const reporting = useReportingContext();
+  const assignment = reporting.context?.assignment;
+  const mayCapture = assignment?.role === 'operations' || (assignment?.role !== 'reconciler' && (user?.role === 'admin' || user?.role === 'finance'));
   const [incomes, setIncomes] = useState<Income[]>([]);
   const [categories, setCategories] = useState<IncomeCategory[]>([]);
   const [members, setMembers] = useState<MemberSummary[]>([]);
@@ -32,7 +38,6 @@ export default function IncomePage() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [totalAmount, setTotalAmount] = useState(0);
   const [usingFallback, setUsingFallback] = useState(false);
 
   const { register, handleSubmit, reset, setValue, formState: { errors, isSubmitting } } = useForm<IncomeCreate>();
@@ -56,7 +61,6 @@ export default function IncomePage() {
       setRecordsFailed(incomeResult.status === 'rejected');
       if (incomeResult.status === 'fulfilled') {
         setIncomes(incomeResult.value.incomes);
-        setTotalAmount(incomeResult.value.total_amount);
       } else {
         console.error('[Income Page] Failed to load income:', incomeResult.reason);
       }
@@ -162,10 +166,17 @@ export default function IncomePage() {
       .some(value => (value ?? '').toLowerCase().includes(search))
   );
 
+  const totals = new Map<string, number>();
+  for (const entry of incomes) {
+    const currency = entry.reporting_currency ?? 'ZAR';
+    totals.set(currency, (totals.get(currency) ?? 0) + Math.round(Number(entry.amount) * 100));
+  }
+  if (!totals.size) totals.set(assignment?.currency ?? 'ZAR', 0);
+
   return (
     <div className={workspaceClass}>
-      <FinanceHeader title="Income" description="Review and record tithes, offerings and donations."
-        actions={<button type="button" onClick={openNewModal} className={heroActionClass}>
+      <FinanceHeader title="Income" description={assignment?.centre ? `${assignment.centre} · ${assignment.responsibility}` : 'Review and record tithes, offerings and donations.'}
+        actions={mayCapture && !reporting.loading && <button type="button" onClick={openNewModal} className={heroActionClass}>
           <PlusIcon className="h-5 w-5" aria-hidden="true" /> Record Income
         </button>} />
 
@@ -177,7 +188,7 @@ export default function IncomePage() {
       )}
 
       <dl className="grid gap-3 sm:grid-cols-2">
-        <FinanceMetric label="Total Income" value={recordsFailed ? 'Unavailable' : formatCurrency(totalAmount)}
+        <FinanceMetric label="Total Income" value={recordsFailed ? 'Unavailable' : [...totals].map(([currency, amount]) => currencyLabel(String(amount / 100), currency)).join(' · ')}
           icon={ArrowDownLeftIcon} tone="teal" />
         <FinanceMetric label="Transactions loaded" value={recordsFailed ? 'Unavailable' : String(incomes.length)} icon={ArrowDownLeftIcon} />
       </dl>
@@ -187,9 +198,9 @@ export default function IncomePage() {
         {incomes.length === 0 ? (
           <div className="p-12 text-center">
             <p className="mb-4 text-sm text-slate-600">{recordsFailed ? 'Records are unavailable.' : 'No income records yet.'}</p>
-            <button onClick={openNewModal} className="btn-primary">
+            {mayCapture && <button onClick={openNewModal} className="btn-primary">
               Record your first income
-            </button>
+            </button>}
           </div>
         ) : visibleRecords.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-600">
@@ -224,25 +235,27 @@ export default function IncomePage() {
                       )}
                     </td>
                     <td role="cell" data-label="Amount" className="font-semibold tabular-nums text-slate-950">
-                      {formatCurrency(income.amount)}
+                      {currencyLabel(String(income.amount), income.reporting_currency ?? 'ZAR')}
                     </td>
                     <td role="cell" data-label="Method" className="capitalize">{(income.payment_method || 'cash').replace('_', ' ')}</td>
                     <td role="cell" data-label="Actions">
                       <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleEdit(income)}
-                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-gray-100"
-                          aria-label="Edit income" title="Edit"
-                        >
-                          <PencilIcon className="w-4 h-4 text-gray-500" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(income.id)}
-                          className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-red-50"
-                          aria-label="Delete income" title="Delete"
-                        >
-                          <TrashIcon className="w-4 h-4 text-red-500" />
-                        </button>
+                        {income.can_edit !== false && mayCapture && <>
+                          <button
+                            onClick={() => handleEdit(income)}
+                            className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-gray-100"
+                            aria-label="Edit income" title="Edit"
+                          >
+                            <PencilIcon className="w-4 h-4 text-gray-500" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(income.id)}
+                            className="rounded-md p-2 focus-visible:outline focus-visible:outline-indigo-600 hover:bg-red-50"
+                            aria-label="Delete income" title="Delete"
+                          >
+                            <TrashIcon className="w-4 h-4 text-red-500" />
+                          </button>
+                        </>}
                       </div>
                     </td>
                   </tr>

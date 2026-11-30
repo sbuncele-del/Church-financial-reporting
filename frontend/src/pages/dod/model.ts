@@ -12,14 +12,16 @@ export type Role = (typeof LEVELS)[number]['id'] | 'reconciler';
 export const ROLE_OPTIONS = [LEVELS[0], { id: 'reconciler', name: 'Centre reconciler', queue: 'Reconciliation queue', description: 'Check captured totals against the bank statement and release a balanced report to the Local Church Council.' }, ...LEVELS.slice(1)] as const;
 export type Council = Exclude<Role, 'operations' | 'reconciler'>;
 export type Action = 'edit' | 'send_review' | 'reconcile' | 'review_return' | 'forward' | 'return' | 'direction';
-export type ReportInput = { title: string; body: string; month: string; income: string; expenses: string };
+export type ReportInput = { title: string; body: string; month: string };
 export type ReportRow = Omit<ReportInput, 'body' | 'month'> & {
+  income: string; expenses: string; ledger_backed?: boolean;
   period_start: string; period_end: string; centre: string; responsibility: string; currency: string;
   id: number; stage: number; origin: string; closed: boolean; last_action: string; version: number;
   actions: Action[];
 };
 export type Report = ReportRow & {
   body: string; bank_reference?: string | null; bank_movement?: string | null; reconciling_items?: string | null;
+  entries?: { id: number; date: string; category: string | null; kind: string; amount: string; description: string | null }[];
   history: Array<{ id: number; actor_name: string; from_stage: number; to_stage: number; action: string; note: string | null; created_at: string }>;
 };
 export type Context = { assignment: { role: Role; node_id: number; name: string; centre?: string | null; responsibility?: string | null; currency?: string | null } | null; can_configure: boolean };

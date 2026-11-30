@@ -1,3 +1,5 @@
+import { useReportingContext } from '../dod/useReportingContext';
+import type { Context } from '../dod/model';
 import CouncilReporting from '../dod/DODWorkspace';
 import { useAuthStore } from '../../stores/authStore';
 import { useEffect, useState } from 'react';
@@ -94,11 +96,15 @@ function CategoryPanel({ title, items, total, expense = false }: {
 
 export default function ReportsPage() {
   const user = useAuthStore(state => state.user);
-  if (!user?.church_id) return <CouncilReporting />;
-  return <ChurchReports />;
+  const { context, loading } = useReportingContext();
+  if (loading) return <p role="status" className="p-4 text-sm text-slate-600">Loading reports…</p>;
+  if (!user?.church_id || ['operations', 'reconciler'].includes(context?.assignment?.role ?? '')) {
+    return <CouncilReporting providedContext={context} />;
+  }
+  return <ChurchReports reportingContext={context} />;
 }
 
-function ChurchReports() {
+function ChurchReports({ reportingContext }: { reportingContext?: Context | null }) {
   const [selectedReport, setSelectedReport] = useState<ReportType>('income-statement');
   const [result, setResult] = useState<ReportResult | null>(null);
   const [retry, setRetry] = useState(0);
@@ -374,7 +380,7 @@ function ChurchReports() {
           </>
         )}
       </section>
-      <CouncilReporting embedded />
+      <CouncilReporting embedded providedContext={reportingContext} />
     </div>
   );
 }

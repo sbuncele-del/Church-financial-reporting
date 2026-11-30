@@ -477,7 +477,7 @@ class handler(BaseHTTPRequestHandler):
     def send_json(self, data, status=200):
         self.send_response(status)
         self.send_header('Content-type', 'application/json')
-        if urlparse(self.path).path.startswith(dod.PREFIX + '/'):
+        if urlparse(self.path).path.startswith((dod.PREFIX + '/', '/api/v1/finance/', '/api/v1/reports/')):
             self.send_header('Cache-Control', 'private, no-store')
         self._send_cors_headers()
         self.end_headers()
@@ -530,12 +530,36 @@ class handler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
+    def _finance_identity(self, cur):
+        user, assignment = dod.finance_access(cur, self.headers.get('Authorization', ''))
+        if not user['church_id']:
+            raise dod.DODError("This account has no local finance register.", 403)
+        return user, assignment
+
+    def _finance_write_allowed(self, conn, path):
+        if not path.startswith(('/api/v1/finance/', '/api/v1/reports/')):
+            return True
+        try:
+            with get_dict_cursor(conn) as cur:
+                user, assignment = self._finance_identity(cur)
+                if dod.centre_finance_only(assignment) or user['role'] not in ('admin', 'finance'):
+                    raise dod.DODError("This finance action requires church finance access.", 403)
+        except dod.DODError as error:
+            conn.rollback()
+            conn.close()
+            self.send_json({"error": str(error)}, error.status)
+            return False
+        return True
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip('/')
         query = parse_qs(parsed.query)
         if path == dod.PREFIX or path.startswith(dod.PREFIX + '/'):
             return dod.serve(self, 'GET', path, query, get_db, get_dict_cursor, hash_password)
+        ledger = dod.LEDGER_PATH.fullmatch(path)
+        if ledger and not is_demo_mode():
+            return dod.serve_ledger(self, 'GET', ledger, query, get_db, get_dict_cursor)
         if is_demo_disabled():
             self.send_json({
                 "error": "Demo data is disabled. Please configure DATABASE_URL to accept updates.",
@@ -573,6 +597,20 @@ class handler(BaseHTTPRequestHandler):
         
         try:
             cur = get_dict_cursor(conn)
+            if path.startswith(('/api/v1/finance/', '/api/v1/reports/')):
+                try:
+                    user, assignment = self._finance_identity(cur)
+                    if dod.centre_finance_only(assignment) and path not in (
+                        '/api/v1/finance/income-categories', '/api/v1/finance/expense-categories',
+                    ):
+                        raise dod.DODError("Open Reports to view reporting for your assigned centre.", 403)
+                    query['church_id'] = [str(user['church_id'])]
+                except dod.DODError as error:
+                    self.send_json({"error": str(error)}, error.status)
+                    cur.close()
+                    conn.close()
+                    return
+
             
             # Health/Root
             if path in ['', '/api', '/api/v1', '/api/v1/health']:
@@ -948,16 +986,16 @@ class handler(BaseHTTPRequestHandler):
                 # Get total income for this church
                 cur.execute("""
                     SELECT COALESCE(SUM(amount), 0) as total 
-                    FROM income_entries 
-                    WHERE church_id = %s
+                    FROM income_entries ie
+                    WHERE ie.church_id = %s AND (ie.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ie.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR'))
                 """, (church_id,))
                 total_income = float(cur.fetchone()['total'])
                 
                 # Get total expenses for this church
                 cur.execute("""
                     SELECT COALESCE(SUM(amount), 0) as total 
-                    FROM expense_entries 
-                    WHERE church_id = %s
+                    FROM expense_entries ee
+                    WHERE ee.church_id = %s AND (ee.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ee.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR'))
                 """, (church_id,))
                 total_expenses = float(cur.fetchone()['total'])
                 
@@ -965,7 +1003,7 @@ class handler(BaseHTTPRequestHandler):
                 cur.execute("""
                     SELECT ic.name, COALESCE(SUM(ie.amount), 0) as total
                     FROM income_categories ic
-                    LEFT JOIN income_entries ie ON ic.id = ie.category_id AND ie.church_id = %s
+                    LEFT JOIN income_entries ie ON ic.id = ie.category_id AND ie.church_id = %s AND (ie.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ie.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR'))
                     WHERE ic.church_id = %s OR ic.church_id IS NULL
                     GROUP BY ic.name
                     HAVING COALESCE(SUM(ie.amount), 0) > 0
@@ -976,7 +1014,7 @@ class handler(BaseHTTPRequestHandler):
                 cur.execute("""
                     SELECT ec.name, COALESCE(SUM(ee.amount), 0) as total
                     FROM expense_categories ec
-                    LEFT JOIN expense_entries ee ON ec.id = ee.category_id AND ee.church_id = %s
+                    LEFT JOIN expense_entries ee ON ec.id = ee.category_id AND ee.church_id = %s AND (ee.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ee.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR'))
                     WHERE ec.church_id = %s OR ec.church_id IS NULL
                     GROUP BY ec.name
                     HAVING COALESCE(SUM(ee.amount), 0) > 0
@@ -1009,7 +1047,7 @@ class handler(BaseHTTPRequestHandler):
                     SELECT ic.name as category, COALESCE(SUM(ie.amount), 0) as amount
                     FROM income_categories ic
                     LEFT JOIN income_entries ie ON ic.id = ie.category_id
-                        AND ie.church_id = %s
+                        AND ie.church_id = %s AND (ie.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ie.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR'))
                         AND ie.date >= %s AND ie.date <= %s
                     WHERE ic.church_id = %s
                     GROUP BY ic.name
@@ -1024,7 +1062,7 @@ class handler(BaseHTTPRequestHandler):
                     SELECT ec.name as category, COALESCE(SUM(ee.amount), 0) as amount
                     FROM expense_categories ec
                     LEFT JOIN expense_entries ee ON ec.id = ee.category_id
-                        AND ee.church_id = %s
+                        AND ee.church_id = %s AND (ee.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ee.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR'))
                         AND ee.date >= %s AND ee.date <= %s
                     WHERE ec.church_id = %s
                     GROUP BY ec.name
@@ -1091,16 +1129,16 @@ class handler(BaseHTTPRequestHandler):
                     # Get actual income for this month
                     cur.execute("""
                         SELECT COALESCE(SUM(amount), 0) as total
-                        FROM income_entries
-                        WHERE church_id = %s AND date >= %s AND date < %s
+                        FROM income_entries ie
+                        WHERE ie.church_id = %s AND (ie.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ie.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR')) AND date >= %s AND date < %s
                     """, (church_id, month_start, next_month_start))
                     month_income = float(cur.fetchone()['total'])
 
                     # Get actual expenses for this month
                     cur.execute("""
                         SELECT COALESCE(SUM(amount), 0) as total
-                        FROM expense_entries
-                        WHERE church_id = %s AND date >= %s AND date < %s
+                        FROM expense_entries ee
+                        WHERE ee.church_id = %s AND (ee.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ee.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR')) AND date >= %s AND date < %s
                     """, (church_id, month_start, next_month_start))
                     month_expenses = float(cur.fetchone()['total'])
 
@@ -1145,6 +1183,7 @@ class handler(BaseHTTPRequestHandler):
 
                 self.send_response(200)
                 self.send_header('Content-type', 'text/csv')
+                self.send_header('Cache-Control', 'private, no-store')
                 self.send_header('Content-Disposition', f'attachment; filename="transactions_{start_date}_{end_date}.csv"')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
@@ -1155,7 +1194,7 @@ class handler(BaseHTTPRequestHandler):
                         SELECT ie.date, ic.name as category, ie.description, ie.amount
                         FROM income_entries ie
                         LEFT JOIN income_categories ic ON ie.category_id = ic.id
-                        WHERE ie.church_id = %s AND ie.date >= %s AND ie.date <= %s
+                        WHERE ie.church_id = %s AND (ie.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ie.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR')) AND ie.date >= %s AND ie.date <= %s
                         ORDER BY ie.date
                     """, (church_id, start_date, end_date))
                     for row in cur.fetchall():
@@ -1167,7 +1206,7 @@ class handler(BaseHTTPRequestHandler):
                         SELECT ee.date, ec.name as category, ee.description, ee.amount
                         FROM expense_entries ee
                         LEFT JOIN expense_categories ec ON ee.category_id = ec.id
-                        WHERE ee.church_id = %s AND ee.date >= %s AND ee.date <= %s
+                        WHERE ee.church_id = %s AND (ee.dod_report_id IS NULL OR EXISTS (SELECT 1 FROM dod_reports dr JOIN dod_centres dc ON dc.id = dr.centre_id WHERE dr.id = ee.dod_report_id AND dr.reconciled_by IS NOT NULL AND dc.currency = 'ZAR')) AND ee.date >= %s AND ee.date <= %s
                         ORDER BY ee.date
                     """, (church_id, start_date, end_date))
                     for row in cur.fetchall():
@@ -1245,42 +1284,6 @@ class handler(BaseHTTPRequestHandler):
                     cur.execute("SELECT * FROM expense_categories WHERE church_id = %s ORDER BY sort_order", (church_id,))
                     categories = cur.fetchall()
                 self.send_json([dict(c) for c in categories])
-            
-            # Finance - Income entries (filtered by church_id)
-            elif path == '/api/v1/finance/income':
-                church_id = query.get('church_id', [None])[0]
-                if not church_id:
-                    self.send_json({"error": "church_id is required"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                cur.execute("""
-                    SELECT ie.*, ic.name as category_name 
-                    FROM income_entries ie 
-                    LEFT JOIN income_categories ic ON ie.category_id = ic.id 
-                    WHERE ie.church_id = %s
-                    ORDER BY ie.date DESC
-                """, (church_id,))
-                entries = cur.fetchall()
-                self.send_json([dict(e) for e in entries] if entries else [])
-            
-            # Finance - Expense entries (filtered by church_id)
-            elif path == '/api/v1/finance/expenses':
-                church_id = query.get('church_id', [None])[0]
-                if not church_id:
-                    self.send_json({"error": "church_id is required"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                cur.execute("""
-                    SELECT ee.*, ec.name as category_name 
-                    FROM expense_entries ee 
-                    LEFT JOIN expense_categories ec ON ee.category_id = ec.id 
-                    WHERE ee.church_id = %s
-                    ORDER BY ee.date DESC
-                """, (church_id,))
-                entries = cur.fetchall()
-                self.send_json([dict(e) for e in entries] if entries else [])
             
             # Admin: Seed comprehensive expense categories (GET for easy testing)
             elif path == '/api/v1/admin/seed-categories':
@@ -1423,6 +1426,9 @@ class handler(BaseHTTPRequestHandler):
     
     def do_POST(self):
         path = self.path.split('?')[0].rstrip('/')
+        ledger = dod.LEDGER_PATH.fullmatch(path)
+        if ledger and not is_demo_mode():
+            return dod.serve_ledger(self, 'POST', ledger, {}, get_db, get_dict_cursor)
         if path == dod.PREFIX or path.startswith(dod.PREFIX + '/'):
             return dod.serve(self, 'POST', path, {}, get_db, get_dict_cursor, hash_password)
         data = self.get_body()
@@ -1449,6 +1455,8 @@ class handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Database not configured"}, 500)
             return
         
+        if not self._finance_write_allowed(conn, path):
+            return
         try:
             cur = get_dict_cursor(conn)
             
@@ -1656,95 +1664,6 @@ class handler(BaseHTTPRequestHandler):
                 conn.commit()
                 self.send_json(dict(church))
             
-            # Create Income Entry
-            elif path == '/api/v1/finance/income':
-                church_id = data.get('church_id')
-                if not church_id:
-                    self.send_json({"error": "church_id is required"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                category_id = data.get('category_id')
-                amount = data.get('amount', 0)
-                try:
-                    amount = float(amount)
-                except (TypeError, ValueError):
-                    self.send_json({"error": "Invalid amount"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                if amount <= 0 or amount > 999999999.99:
-                    self.send_json({"error": "Amount must be between 0.01 and 999,999,999.99"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                if not category_id:
-                    self.send_json({"error": "category_id is required"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                description = data.get('description', '')
-                date = data.get('date', datetime.now().strftime('%Y-%m-%d'))
-                payment_method = data.get('payment_method', 'cash')
-                member_id = data.get('member_id') or None
-                is_anonymous = bool(data.get('is_anonymous', False))
-                reference_number = data.get('reference_number', '') or None
-
-                cur.execute("""
-                    INSERT INTO income_entries (church_id, category_id, amount, description, date, payment_method, member_id, is_anonymous, reference_number)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    RETURNING *
-                """, (church_id, category_id, amount, description, date, payment_method, member_id, is_anonymous, reference_number))
-                entry = cur.fetchone()
-                conn.commit()
-                self.send_json(dict(entry))
-            
-            # Create Expense Entry
-            elif path == '/api/v1/finance/expenses':
-                church_id = data.get('church_id')
-                if not church_id:
-                    self.send_json({"error": "church_id is required"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                category_id = data.get('category_id')
-                amount = data.get('amount', 0)
-                try:
-                    amount = float(amount)
-                except (TypeError, ValueError):
-                    self.send_json({"error": "Invalid amount"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                if amount <= 0 or amount > 999999999.99:
-                    self.send_json({"error": "Amount must be between 0.01 and 999,999,999.99"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                if not category_id:
-                    self.send_json({"error": "category_id is required"}, 400)
-                    cur.close()
-                    conn.close()
-                    return
-                description = data.get('description', '')
-                date = data.get('date', datetime.now().strftime('%Y-%m-%d'))
-                payment_method = data.get('payment_method', 'check')
-                payee_name = data.get('payee_name', '') or None
-                payee_type = data.get('payee_type', '') or None
-                reference_number = data.get('reference_number', '') or None
-                invoice_number = data.get('invoice_number', '') or None
-
-                # Auto-approve when admin or finance user records the expense
-                auth_user = self.get_auth_user()
-                auto_approve = auth_user and auth_user.get('role') in ('admin', 'finance')
-                cur.execute("""
-                    INSERT INTO expense_entries (church_id, category_id, amount, description, date, payment_method, payee_name, payee_type, reference_number, invoice_number, is_approved)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    RETURNING *
-                """, (church_id, category_id, amount, description, date, payment_method, payee_name, payee_type, reference_number, invoice_number, auto_approve))
-                entry = cur.fetchone()
-                conn.commit()
-                self.send_json(dict(entry))
 
             # Seed comprehensive expense categories for a church
             elif path == '/api/v1/admin/seed-expense-categories':
@@ -1902,6 +1821,9 @@ class handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = self.path.split('?')[0].rstrip('/')
+        ledger = dod.LEDGER_PATH.fullmatch(path)
+        if ledger and not is_demo_mode():
+            return dod.serve_ledger(self, 'PUT', ledger, {}, get_db, get_dict_cursor)
         if path == dod.PREFIX or path.startswith(dod.PREFIX + '/'):
             return dod.serve(self, 'PUT', path, {}, get_db, get_dict_cursor, hash_password)
         data = self.get_body()
@@ -1915,6 +1837,8 @@ class handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Database not configured"}, 500)
             return
         
+        if not self._finance_write_allowed(conn, path):
+            return
         try:
             cur = get_dict_cursor(conn)
             
@@ -2034,48 +1958,6 @@ class handler(BaseHTTPRequestHandler):
                     conn.commit()
                     self.send_json(item)
 
-            # Approve / update expense entry
-            elif re.match(r'^/api/v1/finance/expenses/\d+$', path):
-                expense_id = int(path.split('/')[-1])
-                auth_user = self.get_auth_user()
-                if not auth_user:
-                    self.send_json({"error": "Authentication required"}, 401)
-                elif auth_user['role'] not in ('admin', 'finance'):
-                    self.send_json({"error": "Admin or finance access required"}, 403)
-                else:
-                    cur.execute("SELECT id, church_id FROM expense_entries WHERE id = %s", (expense_id,))
-                    entry = cur.fetchone()
-                    if not entry or entry['church_id'] != auth_user['church_id']:
-                        self.send_json({"error": "Expense not found"}, 404)
-                    else:
-                        updates, values = [], []
-                        for field, cast in [
-                            ('is_approved', bool),
-                            ('amount', float),
-                            ('description', str),
-                            ('date', str),
-                            ('payment_method', str),
-                            ('payee_name', str),
-                            ('payee_type', str),
-                            ('reference_number', str),
-                            ('invoice_number', str),
-                            ('category_id', int),
-                        ]:
-                            if field in data:
-                                updates.append(f"{field} = %s")
-                                values.append(cast(data[field]) if data[field] is not None else None)
-                        if not updates:
-                            self.send_json({"error": "No fields to update"}, 400)
-                        else:
-                            values.append(expense_id)
-                            cur.execute(
-                                f"UPDATE expense_entries SET {', '.join(updates)} WHERE id = %s RETURNING *",
-                                tuple(values)
-                            )
-                            updated = cur.fetchone()
-                            conn.commit()
-                            self.send_json(dict(updated) if updated else {"error": "Update failed"})
-
             # Update budget
             elif '/api/v1/finance/budgets/' in path:
                 budget_id = path.split('/')[-1]
@@ -2111,6 +1993,9 @@ class handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = self.path.split('?')[0].rstrip('/')
+        ledger = dod.LEDGER_PATH.fullmatch(path)
+        if ledger and not is_demo_mode():
+            return dod.serve_ledger(self, 'DELETE', ledger, {}, get_db, get_dict_cursor)
 
         if is_demo_disabled():
             self.send_json({
@@ -2128,6 +2013,8 @@ class handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Database not configured"}, 500)
             return
         
+        if not self._finance_write_allowed(conn, path):
+            return
         try:
             cur = get_dict_cursor(conn)
             

@@ -125,6 +125,9 @@ export interface ExpenseCategory {
 }
 
 export interface Income {
+  dod_report_id?: number | null;
+  reporting_currency?: string | null;
+  can_edit?: boolean;
   id: number;
   church_id: number;
   category_id: number;
@@ -155,6 +158,9 @@ export interface IncomeCreate {
 }
 
 export interface Expense {
+  dod_report_id?: number | null;
+  reporting_currency?: string | null;
+  can_edit?: boolean;
   id: number;
   church_id: number;
   category_id: number;
