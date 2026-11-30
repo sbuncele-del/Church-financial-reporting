@@ -18,6 +18,7 @@ const FINANCE_LINKS = [
 ];
 const ADMIN_LINKS = [
   { name: 'Users', href: '/settings/users', icon: UsersIcon, adminOnly: true },
+  { name: 'DOD Reporting', href: '/dod', icon: ClipboardDocumentListIcon },
   { name: 'Settings', href: '/settings', icon: Cog6ToothIcon },
   { name: 'Help & Guide', href: '/help', icon: QuestionMarkCircleIcon },
 ];
@@ -56,21 +57,21 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
             <NavLink to="/platform" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <GlobeAltIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Platform Overview
             </NavLink>
-            <NavLink to="/dod" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
-              <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> DOD administration
-            </NavLink>
             <Link to="/platform" onClick={onNavigate} className={`${LINK} ${LINK_IDLE}`}>
               <BuildingLibraryIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> All Organisations
             </Link>
+            <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
+              <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
+              <NavLink to="/dod" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+                <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> DOD Setup
+              </NavLink>
+            </div>
           </>
         ) : (
           <>
             {user?.church_id && <NavLink to="/dashboard" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <HomeIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Church Dashboard
             </NavLink>}
-            <NavLink to="/dod" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
-              <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> DOD reporting
-            </NavLink>
             {user?.church_id && <div className="mt-2">
               <button type="button" aria-expanded={financeOpen} onClick={() => setFinanceOpen(open => !open)}
                 className={`${LINK} w-full text-left ${isFinance ? 'border-transparent bg-slate-100 text-slate-950' : LINK_IDLE}`}>
@@ -89,7 +90,7 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
                 </div>
               )}
             </div>}
-            <div className="mt-5 border-t border-slate-200 pt-4">
+            <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
               {ADMIN_LINKS.filter(item => !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (
                 <NavLink key={href} to={href} end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
