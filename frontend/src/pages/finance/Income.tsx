@@ -29,7 +29,7 @@ export default function IncomePage() {
   const user = useAuthStore(state => state.user);
   const reporting = useReportingContext();
   const assignment = reporting.context?.assignment;
-  const mayCapture = assignment?.role === 'operations' || (assignment?.role !== 'reconciler' && (user?.role === 'admin' || user?.role === 'finance'));
+  const mayCapture = assignment?.role === 'operations' || ((!assignment || assignment.role === 'local') && (user?.role === 'admin' || user?.role === 'finance'));
   const [incomes, setIncomes] = useState<Income[]>([]);
   const [categories, setCategories] = useState<IncomeCategory[]>([]);
   const [members, setMembers] = useState<MemberSummary[]>([]);

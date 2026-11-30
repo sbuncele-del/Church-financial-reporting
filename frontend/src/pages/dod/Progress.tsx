@@ -3,7 +3,7 @@ import { BellAlertIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
 import { FinanceDialog } from '../finance/FinanceWorkspace';
 import { countryName } from './countries';
-import { currencyLabel, dateLabel, errorMessage, roleName, type Role } from './model';
+import { currencyLabel, dateLabel, errorMessage, isCentreRole, roleName, type Role } from './model';
 
 type ProgressRow = {
   centre_id: number; centre: string; responsibility: string; church: string; country: string;
@@ -22,7 +22,7 @@ type Progress = {
   performance: Performance[]; summary: Pick<Performance, 'currency' | 'income' | 'expenses' | 'net'>[]; inbox: InboxItem[];
 };
 const DIRECT: Partial<Record<Role, Role>> = {
-  apostles: 'global', global: 'national', national: 'local', local: 'reconciler', reconciler: 'operations',
+  apostles: 'global', global: 'national', national: 'local', local: 'reconciler', reconciler: 'approver', approver: 'operations',
 };
 const SURFACE = 'rounded-2xl border border-slate-200 bg-white';
 function currentMonth() {
@@ -33,6 +33,7 @@ function holdLabel(row: ProgressRow) {
   if (row.hold === 'missing') return 'No report started';
   if (row.hold === 'complete') return 'Direction recorded';
   if (row.hold === 'operations') return row.last_action?.includes('return') ? 'Returned to capturer' : 'Draft with Operations';
+  if (row.hold === 'approver') return 'Awaiting approval';
   if (row.hold === 'reconciler') return 'Awaiting bank reconciliation';
   return `With ${roleName(row.hold)}`;
 }
@@ -51,7 +52,7 @@ export default function DODProgress({ role, revision }: { role: Role; revision: 
   const [saving, setSaving] = useState(false);
   const direct = DIRECT[role];
   const geographic = role === 'national' || role === 'global' || role === 'apostles';
-  const showPerformance = role !== 'operations' && role !== 'reconciler';
+  const showPerformance = !isCentreRole(role);
 
   useEffect(() => {
     if (!month) return;
@@ -133,6 +134,7 @@ export default function DODProgress({ role, revision }: { role: Role; revision: 
               <div className="flex flex-wrap gap-x-5 gap-y-2 border-b border-slate-100 px-4 py-3 text-sm text-slate-600 sm:px-5">
                 <span><strong className="text-slate-950">{data.rows.length}</strong> expected</span>
                 <span><strong className="text-slate-950">{data.rows.filter(row => row.hold === 'missing').length}</strong> missing</span>
+                <span><strong className="text-slate-950">{data.rows.filter(row => row.hold === 'approver').length}</strong> awaiting approval</span>
                 <span><strong className="text-slate-950">{data.rows.filter(row => row.hold === 'reconciler').length}</strong> awaiting reconciliation</span>
                 <span><strong className="text-slate-950">{data.rows.filter(row => row.hold === 'complete').length}</strong> closed</span>
               </div>

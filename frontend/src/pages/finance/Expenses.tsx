@@ -36,7 +36,7 @@ export default function ExpensesPage() {
   const canApprove = user?.role === 'admin' || user?.role === 'finance';
   const reporting = useReportingContext();
   const assignment = reporting.context?.assignment;
-  const mayCapture = assignment?.role === 'operations' || (assignment?.role !== 'reconciler' && (user?.role === 'admin' || user?.role === 'finance'));
+  const mayCapture = assignment?.role === 'operations' || ((!assignment || assignment.role === 'local') && (user?.role === 'admin' || user?.role === 'finance'));
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [query, setQuery] = useState('');

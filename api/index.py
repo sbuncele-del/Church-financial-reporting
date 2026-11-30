@@ -542,7 +542,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             with get_dict_cursor(conn) as cur:
                 user, assignment = self._finance_identity(cur)
-                if dod.centre_finance_only(assignment) or user['role'] not in ('admin', 'finance'):
+                if dod.technical_account(assignment) or dod.centre_finance_only(assignment) or user['role'] not in ('admin', 'finance'):
                     raise dod.DODError("This finance action requires church finance access.", 403)
         except dod.DODError as error:
             conn.rollback()
@@ -600,6 +600,8 @@ class handler(BaseHTTPRequestHandler):
             if path.startswith(('/api/v1/finance/', '/api/v1/reports/')):
                 try:
                     user, assignment = self._finance_identity(cur)
+                    if not dod.can_read_finance(user, assignment):
+                        raise dod.DODError("Finance access requires a finance assignment.", 403)
                     if dod.centre_finance_only(assignment) and path not in (
                         '/api/v1/finance/income-categories', '/api/v1/finance/expense-categories',
                     ):

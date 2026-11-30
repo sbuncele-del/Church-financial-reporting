@@ -1,3 +1,6 @@
+import { useOutletContext } from 'react-router-dom';
+import type { ReportingLayoutContext } from '../../layouts/DashboardLayout';
+import AccountMaintenance from './AccountMaintenance';
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import toast from 'react-hot-toast';
@@ -47,6 +50,12 @@ type ResetForm = { password: string; confirm_password: string };
 interface Credentials { name: string; email: string; password: string; }
 
 export default function Users() {
+  const { reportingRole, reportingLoading } = useOutletContext<ReportingLayoutContext>();
+  if (reportingLoading) return <p role="status" className="text-sm text-slate-600">Loading users…</p>;
+  return reportingRole === 'system_admin' ? <AccountMaintenance /> : <ChurchUsers />;
+}
+
+function ChurchUsers() {
   const { user: me } = useAuthStore();
   const [users, setUsers] = useState<ChurchUser[]>([]);
   const [loading, setLoading] = useState(true);

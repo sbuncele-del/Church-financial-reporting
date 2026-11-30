@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Dialog } from '@headlessui/react';
-import { Outlet, NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Navigate, NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
+import { useReportingContext } from '../pages/dod/useReportingContext';
+import { roleName, type Role } from '../pages/dod/model';
 import { useAuthStore } from '../stores/authStore';
 import {
   HomeIcon, ArrowTrendingUpIcon, ArrowTrendingDownIcon, ChartBarIcon, Cog6ToothIcon,
@@ -25,12 +27,14 @@ const LINK = 'group flex min-h-10 items-center gap-2.5 rounded-lg border-l-2 px-
 const LINK_ACTIVE = 'border-amber-500 bg-amber-50 font-semibold text-slate-950';
 const LINK_IDLE = 'border-transparent text-slate-700 hover:bg-slate-100 hover:text-slate-950';
 
-function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
-  onNavigate: () => void; onSignOut: () => void; onClose?: () => void;
+function WorkspaceSidebar({ reportingRole, onNavigate, onSignOut, onClose }: {
+  reportingRole?: Role; onNavigate: () => void; onSignOut: () => void; onClose?: () => void;
 }) {
   const { user } = useAuthStore();
   const { pathname } = useLocation();
+  const technical = reportingRole === 'system_admin';
   const isSuperAdmin = user?.role === 'super_admin';
+  const showFinance = !technical && Boolean(reportingRole || user?.role === 'admin' || user?.role === 'finance');
   const [financeOpen, setFinanceOpen] = useState(true);
   const isFinance = pathname === FINANCIAL_PATH || pathname.startsWith(FINANCIAL_PATH + '/');
 
@@ -68,10 +72,10 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
           </>
         ) : (
           <>
-            {user?.church_id && <NavLink to="/dashboard" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+            {user?.church_id && !technical && <NavLink to="/dashboard" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <HomeIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Church Dashboard
             </NavLink>}
-            {user?.church_id && <div className="mt-2">
+            {user?.church_id && showFinance && <div className="mt-2">
               <button type="button" aria-expanded={financeOpen} onClick={() => setFinanceOpen(open => !open)}
                 className={`${LINK} w-full text-left ${isFinance ? 'border-transparent bg-slate-100 text-slate-950' : LINK_IDLE}`}>
                 <CurrencyDollarIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -95,7 +99,7 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
             </NavLink>}
             <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
-              {ADMIN_LINKS.filter(item => !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (
+              {ADMIN_LINKS.filter(item => technical ? item.name !== 'Settings' : !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (
                 <NavLink key={href} to={href} end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
                   <Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> {name}
                 </NavLink>
@@ -124,10 +128,15 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
   );
 }
 
+export type ReportingLayoutContext = { reportingRole?: Role; reportingLoading: boolean };
+
 export default function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const reporting = useReportingContext();
+  const reportingRole = reporting.context?.assignment?.role;
   const closeSidebar = () => setSidebarOpen(false);
   const handleLogout = () => {
     closeSidebar();
@@ -135,17 +144,21 @@ export default function DashboardLayout() {
     navigate('/login');
   };
 
+  if (reportingRole === 'system_admin' && !['/settings/users', '/help'].includes(pathname)) {
+    return <Navigate to="/settings/users" replace />;
+  }
+
   return (
     <div className="min-h-screen bg-slate-50">
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r border-slate-200 bg-white lg:flex print:hidden">
-        <WorkspaceSidebar onNavigate={closeSidebar} onSignOut={handleLogout} />
+        <WorkspaceSidebar reportingRole={reportingRole} onNavigate={closeSidebar} onSignOut={handleLogout} />
       </aside>
 
       <Dialog open={sidebarOpen} onClose={closeSidebar} className="relative z-50 lg:hidden">
         <div className="fixed inset-0 bg-slate-950/50" aria-hidden="true" />
         <Dialog.Panel as="aside" className="fixed inset-y-0 left-0 flex w-[min(18rem,92vw)] flex-col bg-white shadow-xl">
           <Dialog.Title className="sr-only">Workspace navigation</Dialog.Title>
-          <WorkspaceSidebar onNavigate={closeSidebar} onSignOut={handleLogout} onClose={closeSidebar} />
+          <WorkspaceSidebar reportingRole={reportingRole} onNavigate={closeSidebar} onSignOut={handleLogout} onClose={closeSidebar} />
         </Dialog.Panel>
       </Dialog>
 
@@ -159,12 +172,12 @@ export default function DashboardLayout() {
             {user?.role === 'super_admin' ? 'Platform administration' : user?.church_name || 'Church Excellence'}
           </p>
           {user?.role && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium capitalize">
-            {user.role.replace(/_/g, ' ')}
+            {reportingRole ? roleName(reportingRole) : user.role.replace(/_/g, ' ')}
           </span>}
         </header>
 
         <main className="p-4 lg:p-8">
-          <Outlet />
+          <Outlet context={{ reportingRole, reportingLoading: reporting.loading } satisfies ReportingLayoutContext} />
         </main>
       </div>
     </div>

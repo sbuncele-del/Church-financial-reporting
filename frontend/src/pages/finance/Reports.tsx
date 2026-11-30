@@ -1,5 +1,6 @@
 import { useReportingContext } from '../dod/useReportingContext';
-import type { Context } from '../dod/model';
+import { Navigate } from 'react-router-dom';
+import { isCentreRole, type Context } from '../dod/model';
 import CouncilReporting from '../dod/DODWorkspace';
 import { useAuthStore } from '../../stores/authStore';
 import { useEffect, useState } from 'react';
@@ -16,6 +17,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { reportsService } from '../../services/financeService';
 import { FinanceHeader, heroActionClass, workspaceClass } from './FinanceWorkspace';
+import { CategoryPanel, MonthlyChart, type FinanceCategory, type FinanceMonth } from './FinancialCharts';
 import { formatCurrency } from '../../utils/currency';
 import { downloadReportPDF, downloadReportExcel } from '../../utils/reportExports';
 
@@ -27,17 +29,16 @@ const REPORTS = [
 ] as const;
 
 type ReportType = (typeof REPORTS)[number]['id'];
-type Category = { category: string; amount: number };
-type Month = { month: number | string; month_name?: string; income: number; expenses: number; net: number };
 type Totals = { income: number; expenses: number; net: number };
 type ReportData = {
   report_type: string;
   generated_at?: string;
+  currency?: string;
   period?: { start?: string; end?: string; start_date?: string; end_date?: string };
-  income?: Category[];
-  expenses?: Category[];
+  income?: FinanceCategory[];
+  expenses?: FinanceCategory[];
   summary?: { total_income: number; total_expenses: number; net_income: number };
-  months?: Month[];
+  months?: FinanceMonth[];
   totals?: Totals;
 };
 type ReportResult = { key: string; data: ReportData | null };
@@ -54,51 +55,12 @@ const PRESETS = [
 const CONTROL = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600';
 const SECTION = 'rounded-2xl border border-slate-200 bg-white';
 
-function CategoryPanel({ title, items, total, expense = false }: {
-  title: string; items: Category[]; total: number; expense?: boolean;
-}) {
-  return (
-    <section className={`${SECTION} p-4 sm:p-6`}>
-      <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-      {items.length === 0 ? (
-        <p className="mt-4 rounded-lg bg-slate-50 px-4 py-5 text-sm text-slate-600">
-          No {expense ? 'expenses' : 'income'} recorded for this period.
-        </p>
-      ) : (
-        <ul className="mt-2 divide-y divide-slate-100">
-          {[...items].sort((a, b) => b.amount - a.amount).map(({ category, amount }) => {
-            const share = total > 0 && amount >= 0 ? (amount / total) * 100 : null;
-            return (
-              <li key={category} className="py-3 print:break-inside-avoid">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
-                  <span className="min-w-0 break-words text-slate-700">{category}</span>
-                  <span className="font-semibold tabular-nums text-slate-950">{formatCurrency(amount)}</span>
-                </div>
-                {share !== null && (
-                  <div className="mt-2 flex items-center gap-3">
-                    <div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
-                      <div className={`h-full rounded-full ${expense ? 'bg-rose-500' : 'bg-teal-600'}`}
-                        style={{ width: `${Math.min(100, share)}%` }} />
-                    </div>
-                    <span className="text-xs tabular-nums text-slate-600" aria-label={`${share.toFixed(1)}% of total ${expense ? 'expenses' : 'income'}`}>
-                      {share.toFixed(1)}%
-                    </span>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
 export default function ReportsPage() {
   const user = useAuthStore(state => state.user);
   const { context, loading } = useReportingContext();
   if (loading) return <p role="status" className="p-4 text-sm text-slate-600">Loading reports…</p>;
-  if (!user?.church_id || ['operations', 'reconciler'].includes(context?.assignment?.role ?? '')) {
+  if (context?.assignment?.role === 'system_admin') return <Navigate to="/settings/users" replace />;
+  if (!user?.church_id || isCentreRole(context?.assignment?.role)) {
     return <CouncilReporting providedContext={context} />;
   }
   return <ChurchReports reportingContext={context} />;
@@ -338,6 +300,8 @@ function ChurchReports({ reportingContext }: { reportingContext?: Context | null
                 </p>
               </section>
             )}
+
+            {isMonthly && <MonthlyChart months={reportData.months ?? []} year={year} currency={reportData.currency ?? 'ZAR'} />}
 
             {isMonthly ? (
               <div className="overflow-x-auto rounded-xl border border-slate-200">
