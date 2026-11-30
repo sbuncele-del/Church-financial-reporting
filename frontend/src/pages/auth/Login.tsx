@@ -19,7 +19,7 @@ export default function Login() {
       const response = await authService.login(data);
       login(response.user, response.access_token, response.refresh_token || '');
       toast.success('Welcome back!');
-      navigate(response.user.role === 'super_admin' ? '/platform' : '/dashboard');
+      navigate(response.user.role === 'super_admin' ? '/platform' : response.user.church_id ? '/dashboard' : '/dod');
     } catch (error: any) {
       console.error('[Login Error]', error);
       const errorData = error.response?.data;

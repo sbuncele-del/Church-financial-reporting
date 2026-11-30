@@ -5,7 +5,7 @@ import { useAuthStore } from '../stores/authStore';
 import {
   HomeIcon, ArrowTrendingUpIcon, ArrowTrendingDownIcon, ChartBarIcon, Cog6ToothIcon,
   ArrowRightOnRectangleIcon, Bars3Icon, XMarkIcon, ChevronDownIcon, CurrencyDollarIcon,
-  DocumentChartBarIcon, GlobeAltIcon, BuildingLibraryIcon, UsersIcon, QuestionMarkCircleIcon, Squares2X2Icon,
+  DocumentChartBarIcon, ClipboardDocumentListIcon, GlobeAltIcon, BuildingLibraryIcon, UsersIcon, QuestionMarkCircleIcon, Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 
 const FINANCIAL_PATH = '/solar/resources/financial';
@@ -56,16 +56,22 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
             <NavLink to="/platform" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <GlobeAltIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Platform Overview
             </NavLink>
+            <NavLink to="/dod" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> DOD administration
+            </NavLink>
             <Link to="/platform" onClick={onNavigate} className={`${LINK} ${LINK_IDLE}`}>
               <BuildingLibraryIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> All Organisations
             </Link>
           </>
         ) : (
           <>
-            <NavLink to="/dashboard" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+            {user?.church_id && <NavLink to="/dashboard" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <HomeIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Church Dashboard
+            </NavLink>}
+            <NavLink to="/dod" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> DOD reporting
             </NavLink>
-            <div className="mt-2">
+            {user?.church_id && <div className="mt-2">
               <button type="button" aria-expanded={financeOpen} onClick={() => setFinanceOpen(open => !open)}
                 className={`${LINK} w-full text-left ${isFinance ? 'border-transparent bg-slate-100 text-slate-950' : LINK_IDLE}`}>
                 <CurrencyDollarIcon className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -82,7 +88,7 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
                   ))}
                 </div>
               )}
-            </div>
+            </div>}
             <div className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
               {ADMIN_LINKS.filter(item => !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (

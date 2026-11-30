@@ -12,6 +12,8 @@ import secrets
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
+import church_dod as dod
+
 # Password hashing using PBKDF2 (stdlib, no dependencies)
 HASH_ITERATIONS = 260000
 HASH_ALGO = 'sha256'
@@ -475,6 +477,8 @@ class handler(BaseHTTPRequestHandler):
     def send_json(self, data, status=200):
         self.send_response(status)
         self.send_header('Content-type', 'application/json')
+        if urlparse(self.path).path.startswith(dod.PREFIX + '/'):
+            self.send_header('Cache-Control', 'private, no-store')
         self._send_cors_headers()
         self.end_headers()
         self.wfile.write(json.dumps(data, default=str).encode())
@@ -530,6 +534,8 @@ class handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip('/')
         query = parse_qs(parsed.query)
+        if path == dod.PREFIX or path.startswith(dod.PREFIX + '/'):
+            return dod.serve(self, 'GET', path, query, get_db, get_dict_cursor, hash_password)
         if is_demo_disabled():
             self.send_json({
                 "error": "Demo data is disabled. Please configure DATABASE_URL to accept updates.",
@@ -1417,6 +1423,8 @@ class handler(BaseHTTPRequestHandler):
     
     def do_POST(self):
         path = self.path.split('?')[0].rstrip('/')
+        if path == dod.PREFIX or path.startswith(dod.PREFIX + '/'):
+            return dod.serve(self, 'POST', path, {}, get_db, get_dict_cursor, hash_password)
         data = self.get_body()
 
         if data is None:
@@ -1894,6 +1902,8 @@ class handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = self.path.split('?')[0].rstrip('/')
+        if path == dod.PREFIX or path.startswith(dod.PREFIX + '/'):
+            return dod.serve(self, 'PUT', path, {}, get_db, get_dict_cursor, hash_password)
         data = self.get_body()
 
         if data is None:
@@ -1919,7 +1929,7 @@ class handler(BaseHTTPRequestHandler):
                 else:
                     cur.execute("SELECT id, church_id FROM users WHERE id = %s", (user_id,))
                     target = cur.fetchone()
-                    if not target or (auth_user['role'] != 'super_admin' and target['church_id'] != auth_user['church_id']):
+                    if not target or (auth_user['role'] != 'super_admin' and (target['church_id'] is None or target['church_id'] != auth_user['church_id'])):
                         self.send_json({"error": "User not found"}, 404)
                     else:
                         updates, values = [], []
