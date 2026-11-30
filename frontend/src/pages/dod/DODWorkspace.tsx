@@ -3,20 +3,23 @@ import { ArrowRightIcon, ClipboardDocumentListIcon, PlusIcon } from '@heroicons/
 import api from '../../services/api';
 import { FinanceDialog } from '../finance/FinanceWorkspace';
 import DODSetup from './Setup';
-import { LEVELS, dateLabel, errorMessage, type Action, type Context, type Report, type ReportInput, type ReportRow } from './model';
+import DODProgress from './Progress';
+import { LEVELS, ROLE_OPTIONS, currencyLabel, dateLabel, errorMessage, type Action, type Context, type Report, type ReportInput, type ReportRow } from './model';
 
 const SURFACE = 'rounded-2xl border border-slate-200 bg-white';
 const ACTIONS: Record<Action, string> = {
-  edit: 'Edit report', submit: 'Submit to Local Council', forward: 'Forward report',
+  edit: 'Edit report', send_review: 'Send for reconciliation', reconcile: 'Reconcile and release', review_return: 'Return to capturer', forward: 'Forward report',
   return: 'Return for revision', direction: 'Record direction',
 };
 const EVENT_LABELS: Record<string, string> = {
-  draft: 'Draft created', edit: 'Report edited', submit: 'Submitted', forward: 'Forwarded',
+  draft: 'Draft created', edit: 'Report edited', send_review: 'Sent for reconciliation', reconcile: 'Reconciled and released', review_return: 'Returned by reconciler', submit: 'Submitted', forward: 'Forwarded',
   return: 'Returned for revision', direction: 'Direction recorded',
 };
 
 function reportStatus(report: ReportRow) {
   if (report.closed) return 'Direction recorded';
+  if (report.last_action === 'send_review') return 'Awaiting centre reconciliation';
+  if (report.last_action === 'review_return') return 'Returned to capturer';
   if (report.last_action === 'return') return `Returned to ${LEVELS[report.stage].name}`;
   return report.stage === 0 ? 'Draft' : `With ${LEVELS[report.stage].name}`;
 }
@@ -39,7 +42,7 @@ export default function DODWorkspace() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const assignment = context?.assignment;
-  const level = LEVELS.find(item => item.id === assignment?.role);
+  const level = ROLE_OPTIONS.find(item => item.id === assignment?.role);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,7 +90,8 @@ export default function DODWorkspace() {
       if (panel === 'new' || panel === 'edit') {
         const fields: ReportInput = {
           title: String(values.get('title')), body: String(values.get('body')),
-          period_start: String(values.get('period_start')), period_end: String(values.get('period_end')),
+          month: panel === 'edit' ? report!.period_start.slice(0, 7) : String(values.get('month')),
+          income: String(values.get('income')), expenses: String(values.get('expenses')),
         };
         if (panel === 'new') await api.post('/dod/reports', fields);
         else await api.put(`/dod/reports/${report?.id}`, { ...fields, version: report?.version });
@@ -95,9 +99,10 @@ export default function DODWorkspace() {
       } else if (report) {
         await api.post(`/dod/reports/${report.id}/action`, {
           version: report.version, action: panel, note: values.get('note'),
+          ...(panel === 'reconcile' ? { bank_reference: values.get('bank_reference'), bank_movement: values.get('bank_movement'), reconciling_items: values.get('reconciling_items') } : {}),
         });
         setNotice(panel === 'direction' ? 'Direction recorded and report closed.'
-          : panel === 'return' ? 'Report returned for revision.' : 'Report sent to the next reporting level.');
+          : panel === 'return' || panel === 'review_return' ? 'Report returned for revision.' : 'Report sent to the next reporting step.');
       }
       setPanel(null);
       setReport(null);
@@ -114,6 +119,7 @@ export default function DODWorkspace() {
     setPanel(action);
   }
 
+  const labelFor = (action: Action) => action === 'forward' && assignment?.role === 'local' ? 'Approve and forward' : ACTIONS[action];
   const isForm = panel !== null && panel !== 'detail';
   const isDraftForm = panel === 'new' || panel === 'edit';
   const heading = context?.can_configure ? 'DOD administration' : level?.name ?? 'DOD reporting';
@@ -123,7 +129,7 @@ export default function DODWorkspace() {
       <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#111e36] via-[#172b49] to-[#214d63] p-5 text-white sm:p-7">
         <div className="min-w-0">
           <p className="mb-2 flex items-center gap-2 text-sm text-sky-100">
-            <span className="h-px w-5 bg-amber-300" aria-hidden="true" /> {assignment?.name ?? 'Church Excellence'}
+            <span className="h-px w-5 bg-amber-300" aria-hidden="true" /> {assignment?.centre ? `${assignment.centre} · ${assignment.responsibility}` : assignment?.name ?? 'Church Excellence'}
           </p>
           <h1 className="break-words text-3xl font-semibold tracking-tight sm:text-4xl">{heading}</h1>
           {level && <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-200">{level.description}</p>}
@@ -145,6 +151,7 @@ export default function DODWorkspace() {
           <p className="mt-1 text-sm text-slate-600">Your platform administrator can assign a reporting role and council.</p>
         </section>
       )}
+      {assignment && <DODProgress role={assignment.role} revision={revision} />}
       {level && <section className={SURFACE}>
         <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-4 sm:px-5">
           <ClipboardDocumentListIcon className="h-5 w-5 text-slate-600" aria-hidden="true" />
@@ -160,9 +167,9 @@ export default function DODWorkspace() {
                   className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-4 text-left hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-600 sm:px-5">
                   <span className="min-w-0">
                     <span className="block break-words font-semibold text-slate-950">{item.title}</span>
-                    <span className="mt-1 block break-words text-xs text-slate-600">{item.origin} · {period(item)}</span>
+                    <span className="mt-1 block break-words text-xs text-slate-600">{item.origin} · {item.centre} · {item.responsibility} · {period(item)}</span>
                     <span className={`mt-2 inline-flex rounded-full px-2 py-1 text-xs font-medium ${item.actions.length ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'}`}>
-                      {reportStatus(item)}{item.actions.length && item.stage > 0 ? ' · Action needed' : ''}
+                      {reportStatus(item)}{item.actions.length > 0 && assignment?.role !== 'operations' ? ' · Action needed' : ''}
                     </span>
                   </span>
                   <ArrowRightIcon className="h-5 w-5 text-slate-500" aria-hidden="true" />
@@ -178,20 +185,26 @@ export default function DODWorkspace() {
       {notice && <p role="status" className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900">{notice}</p>}
 
       <FinanceDialog open={panel !== null} onClose={() => { if (!busy) setPanel(null); }}
-        title={panel === 'new' ? 'New report' : panel === 'detail' || !panel ? 'DOD report' : ACTIONS[panel]}>
+        title={panel === 'new' ? 'New report' : panel === 'detail' || !panel ? 'DOD report' : labelFor(panel)}>
         <div className="space-y-4 p-5 sm:p-6">
           {detailError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{detailError}</p>}
           {panel === 'detail' && (report ? (
             <>
               <div>
                 <h2 className="break-words text-xl font-semibold">{report.title}</h2>
-                <p className="mt-1 text-sm text-slate-600">{report.origin} · {period(report)}</p>
+                <p className="mt-1 text-sm text-slate-600">{report.origin} · {report.centre} · {report.responsibility} · {period(report)}</p>
                 <p className="mt-1 text-sm font-medium text-slate-700">{reportStatus(report)}</p>
               </div>
+              <p className="text-sm text-slate-700">Income {currencyLabel(report.income, report.currency)} · Expenses {currencyLabel(report.expenses, report.currency)}</p>
+              {report.bank_reference && <div className="rounded-lg border border-slate-200 p-3 text-sm text-slate-700">
+                <p className="font-semibold">Bank reconciliation</p>
+                <p className="break-words">Statement reference {report.bank_reference}</p>
+                <p>Bank movement {currencyLabel(report.bank_movement!, report.currency)} · Signed reconciling items {currencyLabel(report.reconciling_items!, report.currency)}</p>
+              </div>}
               <p className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-relaxed text-slate-800">{report.body}</p>
               {report.actions.length > 0 && <div className="flex flex-wrap gap-2">
                 {report.actions.map(action => <button type="button" key={action}
-                  className={action === 'return' ? 'btn-secondary' : 'btn-primary'} onClick={() => choose(action)}>{ACTIONS[action]}</button>)}
+                  className={action === 'return' || action === 'review_return' ? 'btn-secondary' : 'btn-primary'} onClick={() => choose(action)}>{labelFor(action)}</button>)}
               </div>}
               <section>
                 <h3 className="font-semibold">Report history</h3>
@@ -212,27 +225,47 @@ export default function DODWorkspace() {
               <label className="space-y-1 text-sm font-medium">Report title
                 <input name="title" className="input" required maxLength={150} defaultValue={report?.title} />
               </label>
+              {panel === 'new' && <label className="space-y-1 text-sm font-medium">Reporting month
+                <input name="month" type="month" className="input" required />
+              </label>}
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="min-w-0 space-y-1 text-sm font-medium">Period start
-                  <input name="period_start" type="date" className="input" required defaultValue={report?.period_start} />
+                <label className="space-y-1 text-sm font-medium">Income{assignment?.currency ? ` (${assignment.currency})` : ''}
+                  <input name="income" type="number" min="0" step="0.0001" className="input" required defaultValue={report?.income} />
                 </label>
-                <label className="min-w-0 space-y-1 text-sm font-medium">Period end
-                  <input name="period_end" type="date" className="input" required defaultValue={report?.period_end} />
+                <label className="space-y-1 text-sm font-medium">Expenses{assignment?.currency ? ` (${assignment.currency})` : ''}
+                  <input name="expenses" type="number" min="0" step="0.0001" className="input" required defaultValue={report?.expenses} />
                 </label>
               </div>
               <label className="space-y-1 text-sm font-medium">Report summary
                 <textarea name="body" className="input" rows={6} required maxLength={20000} defaultValue={report?.body} />
               </label>
-            </> : panel === 'submit'
-              ? <p className="text-sm text-slate-700">Send this draft to your Local Church Council for review.</p>
-              : <label className="space-y-1 text-sm font-medium">
-                {panel === 'return' ? 'What needs to change?' : panel === 'direction' ? 'Direction for the church' : 'Council summary or recommendation'}
-                <textarea name="note" className="input" rows={5} required maxLength={4000} />
-              </label>}
+            </> : panel === 'send_review'
+              ? <p className="text-sm text-slate-700">Send this draft to the centre reconciler. The Local Church Council receives it after reconciliation.</p>
+              : <>
+                {panel === 'reconcile' && <>
+                  <p className="text-sm text-slate-700">Use the bank statement for the full reporting period. Bank movement plus signed reconciling items must equal captured income less expenses.</p>
+                  <label className="space-y-1 text-sm font-medium">Bank statement reference
+                    <input name="bank_reference" className="input" required maxLength={160} />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="space-y-1 text-sm font-medium">Bank net movement
+                      <input name="bank_movement" type="number" step="0.0001" className="input" required />
+                    </label>
+                    <label className="space-y-1 text-sm font-medium">Signed reconciling items
+                      <input name="reconciling_items" type="number" step="0.0001" className="input" required defaultValue="0" />
+                    </label>
+                  </div>
+                </>}
+                <label className="space-y-1 text-sm font-medium">
+                  {panel === 'return' || panel === 'review_return' ? 'What needs to change?' : panel === 'direction'
+                    ? 'Direction for the church' : panel === 'reconcile' ? 'Reconciliation review note' : 'Council summary or recommendation'}
+                  <textarea name="note" className="input" rows={4} required maxLength={4000} />
+                </label>
+              </>}
             <div className="flex flex-wrap justify-end gap-2 pt-1">
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => { if (report) choose('detail'); else setPanel(null); }}>Cancel</button>
               <button type="submit" className="btn-primary" disabled={busy}>
-                {busy ? 'Saving…' : isDraftForm ? 'Save draft' : ACTIONS[panel]}
+                {busy ? 'Saving…' : isDraftForm ? 'Save draft' : labelFor(panel)}
               </button>
             </div>
           </form>}

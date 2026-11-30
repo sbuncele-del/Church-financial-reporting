@@ -1,13 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import api from '../../services/api';
-import { LEVELS, councilFor, errorMessage, roleName, type Council, type Role } from './model';
+import { LEVELS, ROLE_OPTIONS, councilFor, errorMessage, roleName, type Council, type Role } from './model';
+import { COUNTRIES, countryName } from './countries';
 
-type Node = { id: number; name: string; level: Council; parent_id: number | null; church_id: number | null };
+type Node = { id: number; name: string; level: Council; parent_id: number | null; church_id: number | null; country_code: string | null };
 type SetupData = {
   nodes: Node[];
+  centres: { id: number; local_id: number; name: string; responsibility: string; currency: string; starts_on: string }[];
   churches: { id: number; name: string }[];
-  assignments: { user_id: number; node_id: number; email: string; role: Role; is_active: boolean }[];
+  assignments: { user_id: number; node_id: number; email: string; role: Role; centre_id: number | null; extra_nodes: number[]; is_active: boolean }[];
 };
+const INITIAL_COUNTRIES = new Set(['ZA', 'CM', 'US', 'SZ', 'MZ', 'ZM']);
 const PARENTS = { apostles: null, global: 'apostles', national: 'global', local: 'national' } as const;
 const SURFACE = 'rounded-2xl border border-slate-200 bg-white p-4 sm:p-6';
 
@@ -19,6 +22,7 @@ export default function DODSetup() {
   const [busy, setBusy] = useState(false);
   const [level, setLevel] = useState<Council>('apostles');
   const [role, setRole] = useState<Role>('operations');
+  const [scopeId, setScopeId] = useState('');
   const [newAccount, setNewAccount] = useState(false);
   const [revoke, setRevoke] = useState<number | null>(null);
 
@@ -38,6 +42,7 @@ export default function DODSetup() {
     try {
       await api.post(path, fields);
       form?.reset();
+      if (path === '/dod/assignments' || path === '/dod/accounts') setScopeId('');
       setNotice(message);
       setRevoke(null);
       setRevision(value => value + 1);
@@ -55,8 +60,19 @@ export default function DODSetup() {
     void save('/dod/nodes', {
       level, name: values.get('name'),
       ...(PARENTS[level] ? { parent_id: Number(values.get('parent')) } : {}),
+      ...(level === 'national' ? { country_code: values.get('country') } : {}),
       ...(level === 'local' ? { church_id: Number(values.get('church')) } : {}),
     }, 'Council saved.', form);
+  }
+
+  function createCentre(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    void save('/dod/centres', {
+      local_id: Number(values.get('local_id')), name: values.get('centre'), responsibility: values.get('responsibility'),
+      currency: values.get('currency'), month: values.get('month'),
+    }, 'Centre responsibility saved.', form);
   }
 
   function assign(event: FormEvent<HTMLFormElement>) {
@@ -65,6 +81,8 @@ export default function DODSetup() {
     const values = new FormData(form);
     void save(newAccount ? '/dod/accounts' : '/dod/assignments', {
       role, node_id: Number(values.get('node')), email: values.get('email'),
+      ...(role === 'operations' || role === 'reconciler' ? { centre_id: Number(values.get('centre_id')) } : {}),
+      ...(role === 'national' ? { extra_nodes: values.getAll('extra_nodes').map(Number) } : {}),
       ...(newAccount ? {
         first_name: values.get('first_name'), last_name: values.get('last_name'), password: values.get('password'),
       } : {}),
@@ -102,6 +120,15 @@ export default function DODSetup() {
                 {setup.nodes.filter(node => node.level === PARENTS[level]).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
               </select>
             </label>}
+            {level === 'national' && <label className="space-y-1 text-sm font-medium">Country served
+              <select className="input" name="country" required defaultValue="">
+                <option value="" disabled>Choose a country</option>
+                {['Countries you listed', 'All other countries'].map((group, index) => <optgroup key={group} label={group}>
+                  {COUNTRIES.filter(item => INITIAL_COUNTRIES.has(item.code) === (index === 0) && !setup.nodes.some(node => node.country_code === item.code))
+                    .map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
+                </optgroup>)}
+              </select>
+            </label>}
             {level === 'local' && <label className="space-y-1 text-sm font-medium">Existing church
               <select className="input" name="church" required defaultValue="">
                 <option value="" disabled>Choose a church</option>
@@ -116,16 +143,30 @@ export default function DODSetup() {
           <p className="mt-1 text-sm text-slate-600">Operations and Local Council use existing church accounts. Higher councils use dedicated accounts.</p>
           <form onSubmit={assign} className="mt-4 grid gap-3">
             <label className="space-y-1 text-sm font-medium">DOD role
-              <select className="input" value={role} onChange={event => { setRole(event.target.value as Role); setNewAccount(false); }}>
-                {LEVELS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              <select className="input" value={role} onChange={event => { setRole(event.target.value as Role); setNewAccount(false); setScopeId(''); }}>
+                {ROLE_OPTIONS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
             </label>
             <label className="space-y-1 text-sm font-medium">Reporting scope
-              <select key={role} className="input" name="node" required defaultValue="">
+              <select key={role} className="input" name="node" required value={scopeId} onChange={event => setScopeId(event.target.value)}>
                 <option value="" disabled>Choose a council</option>
-                {setup.nodes.filter(node => node.level === councilFor(role)).map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+                {setup.nodes.filter(node => node.level === councilFor(role)).map(node => <option key={node.id} value={node.id}>{node.name}{node.country_code ? ` · ${countryName(node.country_code)}` : ''}</option>)}
               </select>
             </label>
+            {(role === 'operations' || role === 'reconciler') && <label className="space-y-1 text-sm font-medium">Centre responsibility
+              <select key={scopeId} name="centre_id" className="input" required defaultValue="">
+                <option value="" disabled>Choose a centre responsibility</option>
+                {setup.centres.filter(centre => String(centre.local_id) === scopeId).map(centre => (
+                  <option key={centre.id} value={centre.id}>{centre.name} · {centre.responsibility}</option>
+                ))}
+              </select>
+            </label>}
+            {role === 'national' && <label className="space-y-1 text-sm font-medium">Additional countries served
+              <select key={scopeId} name="extra_nodes" className="input" multiple>
+                {setup.nodes.filter(node => node.level === 'national' && String(node.id) !== scopeId)
+                  .map(node => <option key={node.id} value={node.id}>{node.country_code ? countryName(node.country_code) : node.name}</option>)}
+              </select>
+            </label>}
             {councilFor(role) !== 'local' && <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={newAccount} onChange={event => setNewAccount(event.target.checked)} />
               Create a dedicated council account
@@ -151,6 +192,29 @@ export default function DODSetup() {
         </section>
       </div>
 
+      <section className={SURFACE}>
+        <h2 className="text-lg font-semibold">Centre responsibilities</h2>
+        <p className="mt-1 text-sm text-slate-600">Each responsibility is expected to submit one report per month from its start month.</p>
+        <form onSubmit={createCentre} className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="text-sm font-medium">Local Church Council
+            <select name="local_id" className="input" required defaultValue="">
+              <option value="" disabled>Choose a local council</option>
+              {setup.nodes.filter(node => node.level === 'local').map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+            </select>
+          </label>
+          <label className="text-sm font-medium">Centre name<input name="centre" className="input" required maxLength={150} /></label>
+          <label className="text-sm font-medium">Responsibility<input name="responsibility" className="input" required maxLength={150} /></label>
+          <label className="text-sm font-medium">Currency code<input name="currency" className="input uppercase" placeholder="ZAR" required pattern="[A-Za-z]{3}" /></label>
+          <label className="text-sm font-medium">First reporting month<input name="month" type="month" className="input" required /></label>
+          <button type="submit" className="btn-primary self-end justify-self-start" disabled={busy}>Add centre responsibility</button>
+        </form>
+        <ul className="mt-3 divide-y divide-slate-100 text-sm">
+          {setup.centres.map(centre => <li key={centre.id} className="py-2">
+            <strong>{centre.name} · {centre.responsibility}</strong>
+            <p className="text-xs text-slate-600">{nodes.get(centre.local_id)?.name} · {centre.currency} · From {centre.starts_on.slice(0, 7)}</p>
+          </li>)}
+        </ul>
+      </section>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className={SURFACE}>
           <h2 className="text-lg font-semibold">Councils</h2>
@@ -158,7 +222,7 @@ export default function DODSetup() {
           <ul className="mt-2 divide-y divide-slate-100">
             {setup.nodes.map(node => <li key={node.id} className="py-3">
               <p className="break-words text-sm font-semibold">{node.name}</p>
-              <p className="text-xs text-slate-600">{roleName(node.level)}{node.parent_id !== null && ` · Reports to ${nodes.get(node.parent_id)?.name}`}</p>
+              <p className="text-xs text-slate-600">{roleName(node.level)}{node.country_code && ` · ${countryName(node.country_code)}`}{node.parent_id !== null && ` · Reports to ${nodes.get(node.parent_id)?.name}`}</p>
             </li>)}
           </ul>
         </section>
@@ -169,7 +233,7 @@ export default function DODSetup() {
             {setup.assignments.map(item => <li key={item.user_id} className="flex flex-wrap items-center justify-between gap-2 py-3">
               <div className="min-w-0">
                 <p className="break-all text-sm font-semibold">{item.email}</p>
-                <p className="text-xs text-slate-600">{roleName(item.role)} · {nodes.get(item.node_id)?.name}{!item.is_active && ' · Inactive account'}</p>
+                <p className="text-xs text-slate-600">{roleName(item.role)} · {nodes.get(item.node_id)?.name}{item.extra_nodes.map(id => { const code = nodes.get(id)?.country_code; return code ? ` · ${countryName(code)}` : ''; })}{item.centre_id && ` · ${setup.centres.find(centre => centre.id === item.centre_id)?.responsibility}`}{!item.is_active && ' · Inactive account'}</p>
               </div>
               {revoke === item.user_id
                 ? <div className="flex gap-2">

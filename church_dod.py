@@ -1,16 +1,21 @@
 """Scoped DOD reporting for the production API."""
 from contextlib import closing
+from calendar import monthrange
 from datetime import date
+from decimal import Decimal, InvalidOperation
 import logging
 import re
 
 PREFIX = "/api/v1/dod"
+COUNTRIES = frozenset("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split())
 LEVELS = ("operations", "local", "national", "global", "apostles")
-NODE_FOR_ROLE = {"operations": "local", **{level: level for level in LEVELS[1:]}}
+NODE_FOR_ROLE = {"operations": "local", "reconciler": "local", **{level: level for level in LEVELS[1:]}}
 PARENTS = {"local": "national", "national": "global", "global": "apostles"}
 SCOPE_COLUMN = {"local": "local_id", "national": "national_id", "global": "global_id", "apostles": "apostles_id"}
 REPORT_FIELDS = """r.id, r.title, r.period_start, r.period_end, r.stage, r.closed,
-    r.last_action, r.version, r.updated_at, n.name AS origin"""
+    r.last_action, r.version, r.updated_at, n.name AS origin, r.centre_id,
+    r.local_id, r.national_id, r.global_id, r.apostles_id, r.income, r.expenses,
+    c.name AS centre, c.responsibility, c.currency"""
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS dod_nodes (
         id SERIAL PRIMARY KEY,
@@ -65,6 +70,61 @@ SCHEMA = """
 """
 
 
+SCHEMA_V2 = """
+    ALTER TABLE dod_nodes ADD COLUMN IF NOT EXISTS country_code CHAR(2);
+    CREATE UNIQUE INDEX IF NOT EXISTS dod_national_country ON dod_nodes (country_code) WHERE level = 'national';
+    CREATE TABLE IF NOT EXISTS dod_centres (
+        id SERIAL PRIMARY KEY,
+        local_id INTEGER NOT NULL REFERENCES dod_nodes(id),
+        name TEXT NOT NULL,
+        responsibility TEXT NOT NULL,
+        currency CHAR(3) NOT NULL,
+        starts_on DATE NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS dod_centre_responsibility ON dod_centres (local_id, LOWER(name), LOWER(responsibility));
+    ALTER TABLE dod_assignments ADD COLUMN IF NOT EXISTS centre_id INTEGER REFERENCES dod_centres(id);
+    ALTER TABLE dod_assignments DROP CONSTRAINT IF EXISTS dod_assignments_role_check;
+    ALTER TABLE dod_assignments ADD CONSTRAINT dod_assignments_role_check
+        CHECK (role IN ('operations', 'reconciler', 'local', 'national', 'global', 'apostles'));
+    CREATE TABLE IF NOT EXISTS dod_national_assignments (
+        user_id INTEGER NOT NULL REFERENCES dod_assignments(user_id) ON DELETE CASCADE,
+        node_id INTEGER NOT NULL REFERENCES dod_nodes(id),
+        PRIMARY KEY (user_id, node_id)
+    );
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS centre_id INTEGER REFERENCES dod_centres(id);
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS income NUMERIC(21,4);
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS expenses NUMERIC(21,4);
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS bank_reference TEXT;
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS bank_movement NUMERIC(21,4);
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS reconciling_items NUMERIC(21,4);
+    ALTER TABLE dod_reports ADD COLUMN IF NOT EXISTS reconciled_by INTEGER;
+    CREATE UNIQUE INDEX IF NOT EXISTS dod_report_centre_month ON dod_reports (centre_id, period_start);
+    CREATE TABLE IF NOT EXISTS dod_nudges (
+        id SERIAL PRIMARY KEY,
+        centre_id INTEGER NOT NULL REFERENCES dod_centres(id),
+        period_start DATE NOT NULL,
+        sender_id INTEGER NOT NULL REFERENCES users(id),
+        sender_role TEXT NOT NULL,
+        recipient_role TEXT NOT NULL,
+        recipient_scope INTEGER NOT NULL,
+        note TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        acknowledged_at TIMESTAMPTZ,
+        acknowledged_by INTEGER REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS dod_nudge_inbox ON dod_nudges (recipient_role, recipient_scope);
+    CREATE UNIQUE INDEX IF NOT EXISTS dod_open_nudge
+        ON dod_nudges (centre_id, period_start, recipient_role, recipient_scope) WHERE acknowledged_at IS NULL;
+"""
+
+BRANCH = """
+    dod_centres c JOIN dod_nodes l ON l.id = c.local_id
+    JOIN churches ch ON ch.id = l.church_id
+    JOIN dod_nodes n ON n.id = l.parent_id
+    JOIN dod_nodes g ON g.id = n.parent_id
+    JOIN dod_nodes a ON a.id = g.parent_id
+"""
+
 class DODError(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -72,10 +132,13 @@ class DODError(Exception):
 
 
 def _initialize(cur):
-    cur.execute("SELECT to_regclass('dod_events') AS existing")
+    cur.execute("SELECT to_regclass('dod_nudges') AS existing")
     if not cur.fetchone()["existing"]:
         cur.execute("SELECT pg_advisory_xact_lock(1331630097)")
-        cur.execute(SCHEMA)
+        cur.execute("SELECT to_regclass('dod_nudges') AS existing")
+        if not cur.fetchone()["existing"]:
+            cur.execute(SCHEMA)
+            cur.execute(SCHEMA_V2)
 
 
 def _authenticate(cur, header):
@@ -96,8 +159,10 @@ def _authenticate(cur, header):
 
 def _assignment(cur, user):
     cur.execute("""
-        SELECT a.role, n.id AS node_id, n.name, n.church_id, n.level
+        SELECT a.role, n.id AS node_id, n.name, n.church_id, n.level, a.centre_id, n.country_code,
+               c.name AS centre, c.responsibility, c.currency
         FROM dod_assignments a JOIN dod_nodes n ON n.id = a.node_id
+        LEFT JOIN dod_centres c ON c.id = a.centre_id
         WHERE a.user_id = %s FOR SHARE OF a
     """, (user["id"],))
     assignment = cur.fetchone()
@@ -110,6 +175,12 @@ def _assignment(cur, user):
             return None
     elif user["church_id"] is not None:
         return None
+    assignment = dict(assignment, node_ids=[assignment["node_id"]])
+    if assignment["role"] in ("operations", "reconciler") and not assignment["centre_id"]:
+        return None
+    if assignment["role"] == "national":
+        cur.execute("SELECT node_id FROM dod_national_assignments WHERE user_id = %s", (user["id"],))
+        assignment["node_ids"].extend(row["node_id"] for row in cur.fetchall())
     return assignment
 
 
@@ -127,42 +198,69 @@ def _id(data, key):
     return value
 
 
-def _report_input(data):
-    title = _text(data, "title", 150)
-    body = _text(data, "body", 20000)
+def _month(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", value):
+        raise DODError("Choose a reporting month.")
     try:
-        start = date.fromisoformat(_text(data, "period_start", 10))
-        end = date.fromisoformat(_text(data, "period_end", 10))
+        return date.fromisoformat(value + "-01")
     except ValueError:
-        raise DODError("Enter valid reporting dates.")
-    if end < start:
-        raise DODError("The reporting period ends before it starts.")
-    return title, body, start, end
+        raise DODError("Choose a reporting month.")
+
+
+def _money(data, key, *, signed=False):
+    value = data.get(key)
+    if not isinstance(value, str) or not re.fullmatch(r"-?[0-9]{1,16}(\.[0-9]{1,4})?", value):
+        raise DODError(f"Enter a valid amount for {key.replace('_', ' ')}.")
+    try:
+        amount = Decimal(value).quantize(Decimal("0.0001"))
+    except InvalidOperation:
+        raise DODError("Invalid monetary amount.")
+    if not signed and amount < 0:
+        raise DODError("Income and expenses must be entered as positive amounts.")
+    return amount
+
+
+def _report_input(data):
+    start = _month(data.get("month"))
+    end = start.replace(day=monthrange(start.year, start.month)[1])
+    return (_text(data, "title", 150), _text(data, "body", 20000),
+            start, end, _money(data, "income"), _money(data, "expenses"))
 
 
 def _scope(assignment, user):
     role = assignment["role"]
     node = assignment["node_id"]
     if role == "operations":
-        return "r.author_id = %s AND r.local_id = %s", (user["id"], node)
-    return f"r.{SCOPE_COLUMN[role]} = %s AND r.stage >= %s", (node, LEVELS.index(role))
+        return "r.author_id = %s AND r.centre_id = %s", (user["id"], assignment["centre_id"])
+    if role == "reconciler":
+        return "r.centre_id = %s AND (r.stage >= 1 OR r.last_action = 'send_review')", (assignment["centre_id"],)
+    if role == "national":
+        return "r.national_id = ANY(%s) AND r.stage >= 2", (assignment["node_ids"],)
+    if role in ("global", "apostles"):
+        return "r.stage >= %s", (LEVELS.index(role),)
+    return "r.local_id = %s AND r.stage >= 1", (node,)
 
 
 def _actions(report, assignment):
-    if report["closed"] or report["stage"] != LEVELS.index(assignment["role"]):
+    role, stage = assignment["role"], report["stage"]
+    if report["closed"]:
         return []
-    if report["stage"] == 0:
-        return ["edit", "submit"]
-    if report["stage"] == 4:
-        return ["direction", "return"]
-    return ["forward", "return"]
+    if role == "operations" and stage == 0 and report["last_action"] != "send_review":
+        return ["edit", "send_review"]
+    if role == "reconciler" and stage == 0 and report["last_action"] == "send_review":
+        return ["reconcile", "review_return"]
+    if role not in LEVELS or stage == 0 or stage != LEVELS.index(role):
+        return []
+    if report[SCOPE_COLUMN[role]] not in assignment["node_ids"]:
+        return []
+    return ["direction", "return"] if stage == 4 else ["forward", "return"]
 
 
 def _report(cur, report_id, scope, params, *, for_update=False):
     lock_sql = " FOR UPDATE OF r" if for_update else " FOR SHARE OF r"
     cur.execute(f"""
-        SELECT {REPORT_FIELDS}, r.body
-        FROM dod_reports r JOIN dod_nodes n ON n.id = r.local_id
+        SELECT {REPORT_FIELDS}, r.body, r.bank_reference, r.bank_movement, r.reconciling_items
+        FROM dod_reports r JOIN dod_nodes n ON n.id = r.local_id JOIN dod_centres c ON c.id = r.centre_id
         WHERE r.id = %s AND {scope}{lock_sql}
     """, (report_id, *params))
     report = cur.fetchone()
@@ -183,20 +281,21 @@ def _create_report(cur, assignment, user, data):
     if assignment["role"] != "operations":
         raise DODError("Only Operations can start reports.", 403)
     fields = _report_input(data)
-    cur.execute("""
-        SELECT l.id AS local_id, n.id AS national_id, g.id AS global_id, a.id AS apostles_id
-        FROM dod_nodes l JOIN dod_nodes n ON n.id = l.parent_id
-        JOIN dod_nodes g ON g.id = n.parent_id JOIN dod_nodes a ON a.id = g.parent_id
-        WHERE l.id = %s AND n.level = 'national' AND g.level = 'global' AND a.level = 'apostles'
-    """, (assignment["node_id"],))
+    cur.execute(f"""
+        SELECT l.id AS local_id, n.id AS national_id, g.id AS global_id, a.id AS apostles_id, c.starts_on
+        FROM {BRANCH}
+        WHERE c.id = %s AND l.id = %s AND n.country_code IS NOT NULL
+    """, (assignment["centre_id"], assignment["node_id"]))
     chain = cur.fetchone()
     if not chain:
         raise DODError("The reporting branch is incomplete.", 409)
+    if fields[2] < chain["starts_on"]:
+        raise DODError("This reporting month precedes the centre’s reporting start.")
     cur.execute("""
         INSERT INTO dod_reports (author_id, local_id, national_id, global_id, apostles_id,
-                                 title, body, period_start, period_end)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
-    """, (user["id"], *(chain[key] for key in SCOPE_COLUMN.values()), *fields))
+                                 centre_id, title, body, period_start, period_end, income, expenses)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+    """, (user["id"], *(chain[key] for key in SCOPE_COLUMN.values()), assignment["centre_id"], *fields))
     report_id = cur.fetchone()["id"]
     _event(cur, report_id, user, 0, 0, "draft")
     return {"id": report_id}, 201
@@ -211,39 +310,253 @@ def _change_report(cur, scope, params, assignment, user, report_id, data, edit=F
         raise DODError("This action is unavailable at the current reporting level.", 403)
     stage = report["stage"]
     if edit:
+        fields = _report_input(data)
+        if fields[2] != report["period_start"]:
+            raise DODError("The reporting month is fixed once the draft is created.")
         cur.execute("""
-            UPDATE dod_reports SET title = %s, body = %s, period_start = %s, period_end = %s,
+            UPDATE dod_reports SET title = %s, body = %s, income = %s, expenses = %s,
                 version = version + 1, updated_at = NOW() WHERE id = %s
-        """, (*_report_input(data), report_id))
+        """, (fields[0], fields[1], fields[4], fields[5], report_id))
         _event(cur, report_id, user, stage, stage, action)
     else:
-        note = _text(data, "note", 4000) if action != "submit" else None
-        next_stage = stage if action == "direction" else stage + (-1 if action == "return" else 1)
+        if action == "reconcile":
+            reference = _text(data, "bank_reference", 160)
+            bank = _money(data, "bank_movement", signed=True)
+            adjustments = _money(data, "reconciling_items", signed=True)
+            if report["income"] - report["expenses"] != bank + adjustments:
+                raise DODError("The captured net amount must match bank movement plus signed reconciling items.")
+            cur.execute("""
+                UPDATE dod_reports SET bank_reference = %s, bank_movement = %s, reconciling_items = %s,
+                    reconciled_by = %s WHERE id = %s AND author_id <> %s
+            """, (reference, bank, adjustments, user["id"], report_id, user["id"]))
+            if not cur.rowcount:
+                raise DODError("The capturer cannot reconcile their own report.", 403)
+        note = None if action == "send_review" else _text(data, "note", 4000)
+        next_stage = stage + (1 if action in ("reconcile", "forward") else -1 if action == "return" else 0)
         cur.execute("""
             UPDATE dod_reports SET stage = %s, closed = %s, last_action = %s,
-                version = version + 1, updated_at = NOW() WHERE id = %s
-        """, (next_stage, action == "direction", action, report_id))
+              bank_reference = CASE WHEN %s = 0 THEN NULL ELSE bank_reference END,
+              bank_movement = CASE WHEN %s = 0 THEN NULL ELSE bank_movement END,
+              reconciling_items = CASE WHEN %s = 0 THEN NULL ELSE reconciling_items END,
+              reconciled_by = CASE WHEN %s = 0 THEN NULL ELSE reconciled_by END,
+              version = version + 1, updated_at = NOW() WHERE id = %s
+        """, (next_stage, action == "direction", action, next_stage, next_stage, next_stage, next_stage, report_id))
         _event(cur, report_id, user, stage, next_stage, action, note)
     return {"id": report_id, "version": report["version"] + 1}, 200
 
 
+NUDGE_TARGETS = {
+    "reconciler": ("operations", "c.id"), "local": ("reconciler", "c.id"),
+    "national": ("local", "l.id"), "global": ("national", "n.id"), "apostles": ("global", "g.id"),
+}
+
+
+def _progress_scope(assignment):
+    role = assignment["role"]
+    if role in ("operations", "reconciler"):
+        return "c.id = %s", (assignment["centre_id"],)
+    if role == "local":
+        return "l.id = %s", (assignment["node_id"],)
+    if role == "national":
+        return "n.id = ANY(%s)", (assignment["node_ids"],)
+    return "TRUE", ()
+
+
+def _hold(row):
+    if row["closed"]:
+        return "complete"
+    stage = row["stage"]
+    if stage is None:
+        return "missing"
+    if stage == 0:
+        return "reconciler" if row["last_action"] == "send_review" else "operations"
+    return LEVELS[stage]
+
+
+def _can_nudge(row, assignment):
+    role = assignment["role"]
+    if role not in NUDGE_TARGETS or row["closed"]:
+        return False
+    if role == "reconciler":
+        return _hold(row) in ("missing", "operations")
+    if role in ("global", "apostles") and row[role + "_id"] not in assignment["node_ids"]:
+        return False
+    return (row["stage"] or 0) < LEVELS.index(role)
+
+
+def _board(cur, query, assignment):
+    month = _month(query.get("month", [date.today().strftime("%Y-%m")])[0])
+    country = query.get("country", [""])[0]
+    if country and country not in COUNTRIES:
+        raise DODError("Choose a valid country.")
+    raw_church = query.get("church", [""])[0]
+    if raw_church and not re.fullmatch(r"[1-9][0-9]{0,9}", raw_church):
+        raise DODError("Choose a valid local church.")
+    church = int(raw_church) if raw_church else None
+    scope, params = _progress_scope(assignment)
+    cur.execute(f"""
+        SELECT c.id AS centre_id, c.name AS centre, c.responsibility, c.currency,
+               l.id AS church_id, ch.name AS church, n.country_code AS country,
+               n.id AS national_id, g.id AS global_id, a.id AS apostles_id
+        FROM {BRANCH}
+        WHERE {scope}
+        ORDER BY n.country_code, ch.name, c.name, c.responsibility
+    """, params)
+    branches = cur.fetchall()
+    role = assignment["role"]
+    if role in ("national", "global", "apostles"):
+        cur.execute("""
+            SELECT country_code FROM dod_nodes
+            WHERE level = 'national' AND country_code IS NOT NULL AND (%s OR id = ANY(%s))
+            ORDER BY country_code
+        """, (role != "national", assignment["node_ids"]))
+        countries = [row["country_code"] for row in cur.fetchall()]
+    else:
+        countries = sorted({row["country"] for row in branches if row["country"]})
+    churches = {row["church_id"]: {"id": row["church_id"], "name": row["church"], "country": row["country"]}
+                for row in branches if not country or row["country"] == country}
+    setup_gaps = []
+    if role not in ("operations", "reconciler"):
+        cur.execute("""
+            SELECT l.id, ch.name AS name, n.country_code AS country
+            FROM dod_nodes l JOIN churches ch ON ch.id = l.church_id JOIN dod_nodes n ON n.id = l.parent_id
+            WHERE l.level = 'local' AND n.country_code IS NOT NULL
+            AND (%s <> 'local' OR l.id = %s)
+            AND (%s <> 'national' OR n.id = ANY(%s))
+            AND (%s = '' OR n.country_code = %s)
+            AND NOT EXISTS (SELECT 1 FROM dod_centres c WHERE c.local_id = l.id)
+            ORDER BY ch.name
+        """, (role, assignment["node_id"], role, assignment["node_ids"], country, country))
+        for gap in cur.fetchall():
+            churches[gap["id"]] = gap
+            if church is None or gap["id"] == church:
+                setup_gaps.append(gap)
+    cur.execute(f"""
+        SELECT c.id AS centre_id, c.name AS centre, c.responsibility, c.currency,
+               l.id AS church_id, ch.name AS church, n.country_code AS country,
+               n.id AS national_id, g.id AS global_id, a.id AS apostles_id,
+               r.stage, r.closed, r.last_action,
+               EXISTS (SELECT 1 FROM dod_nudges m WHERE m.centre_id = c.id AND m.period_start = %s
+                   AND m.sender_role = %s AND m.acknowledged_at IS NULL) AS nudge_pending,
+               CASE WHEN r.reconciled_by IS NOT NULL THEN r.income END AS income,
+               CASE WHEN r.reconciled_by IS NOT NULL THEN r.expenses END AS expenses
+        FROM {BRANCH}
+        LEFT JOIN dod_reports r ON r.centre_id = c.id AND r.period_start = %s
+        WHERE c.starts_on <= %s AND {scope}
+          AND (%s = '' OR n.country_code = %s)
+          AND (%s::integer IS NULL OR l.id = %s)
+        ORDER BY n.country_code, ch.name, c.name, c.responsibility
+    """, (month, role, month, month, *params, country, country, church, church))
+    rows = [dict(row, hold=_hold(row), can_nudge=_can_nudge(row, assignment)) for row in cur.fetchall()]
+    totals = {}
+    for row in rows:
+        values = totals.setdefault((row["church_id"], row["currency"]), {
+            "church": row["church"], "country": row["country"], "currency": row["currency"],
+            "expected": 0, "received": 0, "closed": 0, "income": Decimal(0), "expenses": Decimal(0),
+        })
+        values["expected"] += 1
+        values["closed"] += int(bool(row["closed"]))
+        if row["income"] is not None:
+            values["received"] += 1
+            values["income"] += row["income"]
+            values["expenses"] += row["expenses"]
+    summary = {}
+    for values in totals.values():
+        values["net"] = values["income"] - values["expenses"]
+        if values["received"]:
+            aggregate = summary.setdefault(values["currency"], {
+                "currency": values["currency"], "income": Decimal(0), "expenses": Decimal(0), "net": Decimal(0),
+            })
+            for field in ("income", "expenses", "net"):
+                aggregate[field] += values[field]
+    inbox_scope = [assignment["centre_id"]] if role in ("operations", "reconciler") else assignment["node_ids"]
+    cur.execute("""
+        SELECT m.id, m.sender_role, m.note, m.period_start, m.created_at,
+               c.name AS centre, c.responsibility, l.name AS church, n.country_code AS country
+        FROM dod_nudges m JOIN dod_centres c ON c.id = m.centre_id
+        JOIN dod_nodes l ON l.id = c.local_id JOIN dod_nodes n ON n.id = l.parent_id
+        WHERE m.recipient_role = %s AND m.recipient_scope = ANY(%s)
+          AND m.acknowledged_at IS NULL
+        ORDER BY m.created_at DESC LIMIT 100
+    """, (role, inbox_scope))
+    inbox = cur.fetchall()
+    return {"rows": rows, "countries": countries, "churches": list(churches.values()),
+            "performance": list(totals.values()), "summary": list(summary.values()), "inbox": inbox, "setup_gaps": setup_gaps}, 200
+
+
+def _nudge(cur, assignment, user, data):
+    role = assignment["role"]
+    if role not in NUDGE_TARGETS:
+        raise DODError("This role cannot nudge another reporting level.", 403)
+    month = _month(data.get("month"))
+    centre_id = _id(data, "centre_id")
+    note = _text(data, "note", 2000)
+    recipient, column = NUDGE_TARGETS[role]
+    scope, params = _progress_scope(assignment)
+    cur.execute(f"""
+        SELECT {column} AS destination, g.id AS global_id, a.id AS apostles_id,
+               r.stage, r.closed, r.last_action
+        FROM {BRANCH}
+        LEFT JOIN dod_reports r ON r.centre_id = c.id AND r.period_start = %s
+        WHERE c.id = %s AND c.starts_on <= %s AND {scope}
+    """, (month, centre_id, month, *params))
+    row = cur.fetchone()
+    if not row:
+        raise DODError("Centre not found for this reporting month.", 404)
+    if not _can_nudge(row, assignment):
+        raise DODError("This report is outside your follow-up responsibility.", 403)
+    cur.execute("""
+        INSERT INTO dod_nudges (centre_id, period_start, sender_id, sender_role, recipient_role, recipient_scope, note)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (centre_id, period_start, recipient_role, recipient_scope)
+        WHERE acknowledged_at IS NULL DO NOTHING RETURNING id
+    """, (centre_id, month, user["id"], role, recipient, row["destination"], note))
+    result = cur.fetchone()
+    if not result:
+        raise DODError("An unacknowledged nudge is already with the next level.", 409)
+    return {"id": result["id"], "recipient_role": recipient}, 201
+
+
+def _acknowledge(cur, assignment, user, nudge_id):
+    role = assignment["role"]
+    scopes = [assignment["centre_id"]] if role in ("operations", "reconciler") else assignment["node_ids"]
+    cur.execute("""
+        UPDATE dod_nudges SET acknowledged_at = NOW(), acknowledged_by = %s
+        WHERE id = %s AND recipient_role = %s AND recipient_scope = ANY(%s) AND acknowledged_at IS NULL
+    """, (user["id"], nudge_id, role, scopes))
+    if not cur.rowcount:
+        raise DODError("Open nudge not found.", 404)
+    return {"acknowledged": True}, 200
+
+
 def _admin(cur, method, route, data, hash_password):
     if method == "GET" and route == "/setup":
-        cur.execute("SELECT id, name, level, parent_id, church_id FROM dod_nodes ORDER BY id")
+        cur.execute("SELECT id, name, level, parent_id, church_id, country_code FROM dod_nodes ORDER BY id")
         nodes = cur.fetchall()
         cur.execute("SELECT id, name FROM churches ORDER BY name, id")
         churches = cur.fetchall()
+        cur.execute("SELECT id, local_id, name, responsibility, currency, starts_on FROM dod_centres ORDER BY id")
+        centres = cur.fetchall()
         cur.execute("""
-            SELECT a.user_id, a.node_id, a.role, u.email, u.is_active
+            SELECT a.user_id, a.node_id, a.role, a.centre_id, u.email, u.is_active,
+                ARRAY(SELECT extra.node_id FROM dod_national_assignments extra WHERE extra.user_id = a.user_id) AS extra_nodes
             FROM dod_assignments a JOIN users u ON u.id = a.user_id ORDER BY u.email
         """)
-        return {"nodes": nodes, "churches": churches, "assignments": cur.fetchall()}, 200
+        return {"nodes": nodes, "churches": churches, "centres": centres, "assignments": cur.fetchall()}, 200
     if method == "POST" and route == "/nodes":
         name, level = _text(data, "name", 150), _text(data, "level", 16)
         if level not in SCOPE_COLUMN:
             raise DODError("Choose a valid council level.")
         parent_id = _id(data, "parent_id") if level != "apostles" else None
         church_id = _id(data, "church_id") if level == "local" else None
+        country = _text(data, "country_code", 2) if level == "national" else None
+        if country and country not in COUNTRIES:
+            raise DODError("Choose a valid country for the National Church Council.")
+        if level in ("global", "apostles"):
+            cur.execute("SELECT pg_advisory_xact_lock(1331630098)")
+            cur.execute("SELECT id FROM dod_nodes WHERE level = %s", (level,))
+            if cur.fetchone():
+                raise DODError("Use the existing shared council at this level.", 409)
         if parent_id:
             cur.execute("SELECT level FROM dod_nodes WHERE id = %s", (parent_id,))
             parent = cur.fetchone()
@@ -254,8 +567,25 @@ def _admin(cur, method, route, data, hash_password):
             if not cur.fetchone():
                 raise DODError("Choose an existing church.")
         cur.execute("""
-            INSERT INTO dod_nodes (name, level, parent_id, church_id) VALUES (%s, %s, %s, %s) RETURNING id
-        """, (name, level, parent_id, church_id))
+            INSERT INTO dod_nodes (name, level, parent_id, church_id, country_code)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id
+        """, (name, level, parent_id, church_id, country))
+        return {"id": cur.fetchone()["id"]}, 201
+    if method == "POST" and route == "/centres":
+        local_id = _id(data, "local_id")
+        name = _text(data, "name", 150)
+        responsibility = _text(data, "responsibility", 150)
+        currency = _text(data, "currency", 3).upper()
+        starts_on = _month(data.get("month"))
+        if not re.fullmatch(r"[A-Z]{3}", currency):
+            raise DODError("Enter a three-letter currency code.")
+        cur.execute("SELECT id FROM dod_nodes WHERE id = %s AND level = 'local'", (local_id,))
+        if not cur.fetchone():
+            raise DODError("Choose an existing Local Church Council.")
+        cur.execute("""
+            INSERT INTO dod_centres (local_id, name, responsibility, currency, starts_on)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id
+        """, (local_id, name, responsibility, currency, starts_on))
         return {"id": cur.fetchone()["id"]}, 201
     if method == "POST" and route in ("/assignments", "/accounts"):
         role, email = _text(data, "role", 16), _text(data, "email", 255).lower()
@@ -264,6 +594,21 @@ def _admin(cur, method, route, data, hash_password):
         node = cur.fetchone()
         if not node or NODE_FOR_ROLE.get(role) != node["level"]:
             raise DODError("This role requires a scope at its own reporting level.")
+        centre_id = _id(data, "centre_id") if role in ("operations", "reconciler") else None
+        if centre_id:
+            cur.execute("SELECT id FROM dod_centres WHERE id = %s AND local_id = %s", (centre_id, node_id))
+            if not cur.fetchone():
+                raise DODError("Choose a centre responsibility under this Local Church Council.")
+        extra_nodes = data.get("extra_nodes", [])
+        if not isinstance(extra_nodes, list) or len(extra_nodes) > 250:
+            raise DODError("Choose valid additional country councils.")
+        extra_nodes = sorted({_id({"node_id": value}, "node_id") for value in extra_nodes} - {node_id})
+        if extra_nodes:
+            if role != "national":
+                raise DODError("Additional country scopes are only for a National Council role.")
+            cur.execute("SELECT id FROM dod_nodes WHERE id = ANY(%s) AND level = 'national' AND country_code IS NOT NULL", (extra_nodes,))
+            if len(cur.fetchall()) != len(extra_nodes):
+                raise DODError("Choose valid additional country councils.")
         if route == "/accounts":
             if node["level"] == "local":
                 raise DODError("Use an existing church account for Operations or Local Council.")
@@ -287,8 +632,11 @@ def _admin(cur, method, route, data, hash_password):
             raise DODError("Operations and Local Council assignments must belong to the user's church.")
         if node["level"] != "local" and account["church_id"] is not None:
             raise DODError("National, Global, and Apostles roles require a dedicated council account.")
-        cur.execute("INSERT INTO dod_assignments (user_id, node_id, role) VALUES (%s, %s, %s)",
-                    (account["id"], node_id, role))
+        cur.execute("INSERT INTO dod_assignments (user_id, node_id, role, centre_id) VALUES (%s, %s, %s, %s)",
+                    (account["id"], node_id, role, centre_id))
+        if extra_nodes:
+            cur.execute("INSERT INTO dod_national_assignments (user_id, node_id) SELECT %s, UNNEST(%s::integer[])",
+                        (account["id"], extra_nodes))
         return {"user_id": account["id"]}, 201
     match = re.fullmatch(r"/assignments/([1-9][0-9]{0,9})/revoke", route)
     if method == "POST" and match:
@@ -302,12 +650,19 @@ def _dispatch(cur, method, route, query, data, user, hash_password):
     assignment = _assignment(cur, user)
     if method == "GET" and route == "/context":
         return {"assignment": dict(assignment) if assignment else None, "can_configure": is_admin}, 200
-    if route in ("/setup", "/nodes", "/assignments", "/accounts") or route.startswith("/assignments/"):
+    if route in ("/setup", "/nodes", "/centres", "/assignments", "/accounts") or route.startswith("/assignments/"):
         if not is_admin:
             raise DODError("Platform administration access required.", 403)
         return _admin(cur, method, route, data, hash_password)
     if not assignment:
         raise DODError("Your account has no DOD reporting assignment.", 403)
+    if method == "GET" and route == "/progress":
+        return _board(cur, query, assignment)
+    if method == "POST" and route == "/nudges":
+        return _nudge(cur, assignment, user, data)
+    nudge = re.fullmatch(r"/nudges/([1-9][0-9]{0,9})/acknowledge", route)
+    if method == "POST" and nudge:
+        return _acknowledge(cur, assignment, user, int(nudge[1]))
     scope, params = _scope(assignment, user)
     if method == "GET" and route == "/reports":
         raw_page = query.get("page", ["1"])[0]
@@ -315,11 +670,11 @@ def _dispatch(cur, method, route, query, data, user, hash_password):
             raise DODError("Invalid report page.")
         page = int(raw_page)
         cur.execute(f"""
-            SELECT {REPORT_FIELDS} FROM dod_reports r JOIN dod_nodes n ON n.id = r.local_id
+            SELECT {REPORT_FIELDS} FROM dod_reports r JOIN dod_nodes n ON n.id = r.local_id JOIN dod_centres c ON c.id = r.centre_id
             WHERE {scope}
             ORDER BY (r.stage = %s AND NOT r.closed) DESC, r.updated_at DESC, r.id DESC
             LIMIT 26 OFFSET %s
-        """, (*params, LEVELS.index(assignment["role"]), (page - 1) * 25))
+        """, (*params, (0 if assignment["role"] == "reconciler" else LEVELS.index(assignment["role"])), (page - 1) * 25))
         rows = cur.fetchall()
         return {"items": [dict(row, actions=_actions(row, assignment)) for row in rows[:25]],
                 "has_more": len(rows) > 25}, 200
@@ -334,7 +689,11 @@ def _dispatch(cur, method, route, query, data, user, hash_password):
                 SELECT id, actor_name, from_stage, to_stage, action, note, created_at
                 FROM dod_events WHERE report_id = %s ORDER BY id DESC
             """, (report_id,))
-            return dict(report, history=cur.fetchall(), actions=_actions(report, assignment)), 200
+            history = cur.fetchall()
+            if assignment["role"] not in ("operations", "reconciler", "local"):
+                for field in ("bank_reference", "bank_movement", "reconciling_items"):
+                    report.pop(field, None)
+            return dict(report, history=history, actions=_actions(report, assignment)), 200
         if (method == "POST" and match[2]) or (method == "PUT" and not match[2]):
             return _change_report(cur, scope, params, assignment, user, report_id, data, edit=method == "PUT")
     raise DODError("DOD route not found.", 404)
