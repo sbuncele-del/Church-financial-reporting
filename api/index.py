@@ -1253,10 +1253,8 @@ class handler(BaseHTTPRequestHandler):
                     return
                 cur.execute("SELECT * FROM expense_categories WHERE church_id = %s ORDER BY sort_order", (church_id,))
                 categories = cur.fetchall()
-                # If fewer than 10 categories, auto-seed comprehensive list into the database
-                if not categories or len(categories) < 10:
-                    # Delete any existing sparse categories first
-                    cur.execute("DELETE FROM expense_categories WHERE church_id = %s", (church_id,))
+                # Seed only a new register; existing categories may be in use by transactions.
+                if not categories:
                     comprehensive = [
                         ('Senior Pastor Salary', 1), ('Associate Pastor Salary', 2), ('Staff Salaries', 3),
                         ('Payroll Taxes & UIF', 4), ('Staff Benefits', 5), ('Housing Allowance', 6), ('Transport Allowance', 7),
