@@ -7,17 +7,18 @@ import { LEVELS, ROLE_OPTIONS, currencyLabel, dateLabel, errorMessage, type Acti
 
 const SURFACE = 'rounded-2xl border border-slate-200 bg-white';
 const ACTIONS: Record<Action, string> = {
-  edit: 'Edit report', send_review: 'Send for reconciliation', reconcile: 'Reconcile and release', review_return: 'Return to capturer', forward: 'Forward report',
+  edit: 'Edit report', send_review: 'Send for approval', approve_amounts: 'Approve amounts', reconcile: 'Reconcile and release', review_return: 'Return to capturer', bank_return: 'Return to approver', forward: 'Forward report',
   return: 'Return for revision', direction: 'Record direction',
 };
 const EVENT_LABELS: Record<string, string> = {
-  draft: 'Draft created', edit: 'Report edited', send_review: 'Sent for reconciliation', reconcile: 'Reconciled and released', review_return: 'Returned by reconciler', submit: 'Submitted', forward: 'Forwarded',
+  draft: 'Draft created', edit: 'Report edited', capture_entry: 'Transactions captured', send_review: 'Sent for approval', approve_amounts: 'Amounts approved', reconcile: 'Reconciled and released', review_return: 'Returned to capturer', bank_return: 'Returned to approver', submit: 'Submitted', forward: 'Forwarded',
   return: 'Returned for revision', direction: 'Direction recorded',
 };
 
 function reportStatus(report: ReportRow) {
   if (report.closed) return 'Direction recorded';
-  if (report.last_action === 'send_review') return 'Awaiting centre reconciliation';
+  if (report.last_action === 'send_review' || report.last_action === 'bank_return') return 'Awaiting approval';
+  if (report.last_action === 'approve_amounts') return 'Awaiting bank reconciliation';
   if (report.last_action === 'review_return') return 'Returned to capturer';
   if (report.last_action === 'return') return `Returned to ${LEVELS[report.stage].name}`;
   return report.stage === 0 ? 'Draft' : `With ${LEVELS[report.stage].name}`;
@@ -25,6 +26,7 @@ function reportStatus(report: ReportRow) {
 
 type PageResult = { items: ReportRow[]; has_more: boolean };
 type Panel = 'new' | 'edit' | 'detail' | Exclude<Action, 'edit'>;
+const isReturn = (action: Panel | null) => action === 'return' || action === 'review_return' || action === 'bank_return';
 const period = (report: ReportRow) => `${dateLabel(report.period_start)} – ${dateLabel(report.period_end)}`;
 
 export default function CouncilReporting({ embedded = false, providedContext }: { embedded?: boolean; providedContext?: Context | null }) {
@@ -102,7 +104,7 @@ export default function CouncilReporting({ embedded = false, providedContext }: 
           ...(panel === 'reconcile' ? { bank_reference: values.get('bank_reference'), bank_movement: values.get('bank_movement'), reconciling_items: values.get('reconciling_items') } : {}),
         });
         setNotice(panel === 'direction' ? 'Direction recorded and report closed.'
-          : panel === 'return' || panel === 'review_return' ? 'Report returned for revision.' : 'Report sent to the next reporting step.');
+          : isReturn(panel) ? 'Report returned for revision.' : 'Report sent to the next reporting step.');
       }
       setPanel(null);
       setReport(null);
@@ -215,7 +217,7 @@ export default function CouncilReporting({ embedded = false, providedContext }: 
               <p className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-4 text-sm leading-relaxed text-slate-800">{report.body}</p>
               {report.actions.length > 0 && <div className="flex flex-wrap gap-2">
                 {report.actions.map(action => <button type="button" key={action}
-                  className={action === 'return' || action === 'review_return' ? 'btn-secondary' : 'btn-primary'} onClick={() => choose(action)}>{labelFor(action)}</button>)}
+                  className={isReturn(action) ? 'btn-secondary' : 'btn-primary'} onClick={() => choose(action)}>{labelFor(action)}</button>)}
               </div>}
               <section>
                 <h3 className="font-semibold">Report history</h3>
@@ -244,10 +246,13 @@ export default function CouncilReporting({ embedded = false, providedContext }: 
                 <textarea name="body" className="input" rows={6} required maxLength={20000} defaultValue={report?.body} />
               </label>
             </> : panel === 'send_review'
-              ? <p className="text-sm text-slate-700">Send this draft to the centre reconciler. The Local Church Council receives it after reconciliation.</p>
+              ? <p className="text-sm text-slate-700">Send these figures to the centre approver. After approval, a separate reconciler checks them against the bank statement before release to the Local Church Council.</p>
               : <>
+                {panel === 'approve_amounts' && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+                  Confirm that the captured totals agree with the supporting records. Income {currencyLabel(report!.income, report!.currency)} · Expenses {currencyLabel(report!.expenses, report!.currency)}.
+                </p>}
                 {panel === 'reconcile' && <>
-                  <p className="text-sm text-slate-700">Use the bank statement for the full reporting period. Bank movement plus signed reconciling items must equal captured income less expenses.</p>
+                  <p className="text-sm text-slate-700">Use the bank statement for the full reporting period. Bank movement plus signed reconciling items must equal approved income less expenses.</p>
                   <label className="space-y-1 text-sm font-medium">Bank statement reference
                     <input name="bank_reference" className="input" required maxLength={160} />
                   </label>
@@ -261,8 +266,8 @@ export default function CouncilReporting({ embedded = false, providedContext }: 
                   </div>
                 </>}
                 <label className="space-y-1 text-sm font-medium">
-                  {panel === 'return' || panel === 'review_return' ? 'What needs to change?' : panel === 'direction'
-                    ? 'Direction for the church' : panel === 'reconcile' ? 'Reconciliation review note' : 'Council summary or recommendation'}
+                  {isReturn(panel) ? 'What needs to change?' : panel === 'direction'
+                    ? 'Direction for the church' : panel === 'reconcile' ? 'Reconciliation note' : panel === 'approve_amounts' ? 'Approval note' : 'Council summary or recommendation'}
                   <textarea name="note" className="input" rows={4} required maxLength={4000} />
                 </label>
               </>}

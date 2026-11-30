@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import api from '../../services/api';
-import { LEVELS, ROLE_OPTIONS, councilFor, errorMessage, roleName, type Council, type Role } from './model';
+import { CENTRE_ROLES, LEVELS, ROLE_OPTIONS, councilFor, errorMessage, isCentreRole, roleName, type Council, type Role } from './model';
 import { COUNTRIES, countryName } from './countries';
 
 type Node = { id: number; name: string; level: Council; parent_id: number | null; church_id: number | null; country_code: string | null };
@@ -81,12 +81,12 @@ export default function DODSetup() {
     const values = new FormData(form);
     void save(newAccount ? '/dod/accounts' : '/dod/assignments', {
       role, node_id: Number(values.get('node')), email: values.get('email'),
-      ...(role === 'operations' || role === 'reconciler' ? { centre_id: Number(values.get('centre_id')) } : {}),
+      ...(isCentreRole(role) ? { centre_id: Number(values.get('centre_id')) } : {}),
       ...(role === 'national' ? { extra_nodes: values.getAll('extra_nodes').map(Number) } : {}),
       ...(newAccount ? {
         first_name: values.get('first_name'), last_name: values.get('last_name'), password: values.get('password'),
       } : {}),
-    }, 'DOD access assigned.', form);
+    }, 'Reporting access assigned.', form);
   }
 
   if (!setup) return error
@@ -95,6 +95,7 @@ export default function DODSetup() {
 
   const nodes = new Map(setup.nodes.map(node => [node.id, node]));
   const linkedChurches = new Set(setup.nodes.map(node => node.church_id));
+  const activeAssignments = setup.assignments.filter(item => item.is_active);
   const actionDisabled = busy || !setup.nodes.some(node => node.level === councilFor(role));
 
   return (
@@ -140,10 +141,10 @@ export default function DODSetup() {
           </form>
         </section>
         <section className={SURFACE}>
-          <h2 className="text-lg font-semibold">Assign DOD access</h2>
-          <p className="mt-1 text-sm text-slate-600">Operations and Local Council use existing church accounts. Higher councils use dedicated accounts.</p>
+          <h2 className="text-lg font-semibold">Assign a user profile</h2>
+          <p className="mt-1 text-sm text-slate-600">Create or assign one role per account. Use a different person for capture, approval, reconciliation and system administration.</p>
           <form onSubmit={assign} className="mt-4 grid gap-3">
-            <label className="space-y-1 text-sm font-medium">DOD role
+            <label className="space-y-1 text-sm font-medium">Role
               <select className="input" value={role} onChange={event => { setRole(event.target.value as Role); setNewAccount(false); setScopeId(''); }}>
                 {ROLE_OPTIONS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
@@ -154,7 +155,7 @@ export default function DODSetup() {
                 {setup.nodes.filter(node => node.level === councilFor(role)).map(node => <option key={node.id} value={node.id}>{node.name}{node.country_code ? ` · ${countryName(node.country_code)}` : ''}</option>)}
               </select>
             </label>
-            {(role === 'operations' || role === 'reconciler') && <label className="space-y-1 text-sm font-medium">Centre responsibility
+            {isCentreRole(role) && <label className="space-y-1 text-sm font-medium">Centre responsibility
               <select key={scopeId} name="centre_id" className="input" required defaultValue="">
                 <option value="" disabled>Choose a centre responsibility</option>
                 {setup.centres.filter(centre => String(centre.local_id) === scopeId).map(centre => (
@@ -168,10 +169,10 @@ export default function DODSetup() {
                   .map(node => <option key={node.id} value={node.id}>{node.country_code ? countryName(node.country_code) : node.name}</option>)}
               </select>
             </label>}
-            {councilFor(role) !== 'local' && <label className="flex items-center gap-2 text-sm">
+            <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={newAccount} onChange={event => setNewAccount(event.target.checked)} />
-              Create a dedicated council account
-            </label>}
+              Create a dedicated account
+            </label>
             <label className="space-y-1 text-sm font-medium">Email
               <input name="email" type="email" className="input" required maxLength={255} autoComplete="off" />
             </label>
@@ -210,10 +211,17 @@ export default function DODSetup() {
           <button type="submit" className="btn-primary self-end justify-self-start" disabled={busy}>Add centre responsibility</button>
         </form>
         <ul className="mt-3 divide-y divide-slate-100 text-sm">
-          {setup.centres.map(centre => <li key={centre.id} className="py-2">
-            <strong>{centre.name} · {centre.responsibility}</strong>
-            <p className="text-xs text-slate-600">{nodes.get(centre.local_id)?.name} · {centre.currency} · From {centre.starts_on.slice(0, 7)}</p>
-          </li>)}
+          {setup.centres.map(centre => {
+            const missing = CENTRE_ROLES.filter(role => !activeAssignments.some(item => item.role === role && item.centre_id === centre.id));
+            const hasAdmin = activeAssignments.some(item => item.role === 'system_admin' && item.node_id === centre.local_id);
+            return <li key={centre.id} className="py-3">
+              <strong>{centre.name} · {centre.responsibility}</strong>
+              <p className="text-xs text-slate-600">{nodes.get(centre.local_id)?.name} · {centre.currency} · From {centre.starts_on.slice(0, 7)}</p>
+              {(missing.length > 0 || !hasAdmin) && <p className="mt-1 text-xs font-medium text-amber-900">
+                Missing {([...missing, ...(!hasAdmin ? ['system_admin' as const] : [])]).map(roleName).join(', ')}
+              </p>}
+            </li>;
+          })}
         </ul>
       </section>
       <div className="grid gap-4 lg:grid-cols-2">
