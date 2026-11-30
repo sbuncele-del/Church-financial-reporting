@@ -1,3 +1,5 @@
+import CouncilReporting from '../dod/DODWorkspace';
+import { useAuthStore } from '../../stores/authStore';
 import { useEffect, useState } from 'react';
 import { Menu } from '@headlessui/react';
 import {
@@ -91,6 +93,12 @@ function CategoryPanel({ title, items, total, expense = false }: {
 }
 
 export default function ReportsPage() {
+  const user = useAuthStore(state => state.user);
+  if (!user?.church_id) return <CouncilReporting />;
+  return <ChurchReports />;
+}
+
+function ChurchReports() {
   const [selectedReport, setSelectedReport] = useState<ReportType>('income-statement');
   const [result, setResult] = useState<ReportResult | null>(null);
   const [retry, setRetry] = useState(0);
@@ -366,6 +374,7 @@ export default function ReportsPage() {
           </>
         )}
       </section>
+      <CouncilReporting embedded />
     </div>
   );
 }

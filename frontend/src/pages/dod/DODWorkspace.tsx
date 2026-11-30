@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRightIcon, ClipboardDocumentListIcon, PlusIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
 import { FinanceDialog } from '../finance/FinanceWorkspace';
-import DODSetup from './Setup';
 import DODProgress from './Progress';
 import { LEVELS, ROLE_OPTIONS, currencyLabel, dateLabel, errorMessage, type Action, type Context, type Report, type ReportInput, type ReportRow } from './model';
 
@@ -28,7 +27,7 @@ type PageResult = { items: ReportRow[]; has_more: boolean };
 type Panel = 'new' | 'edit' | 'detail' | Exclude<Action, 'edit'>;
 const period = (report: ReportRow) => `${dateLabel(report.period_start)} – ${dateLabel(report.period_end)}`;
 
-export default function DODWorkspace() {
+export default function CouncilReporting({ embedded = false }: { embedded?: boolean }) {
   const [context, setContext] = useState<Context | null>(null);
   const [contextError, setContextError] = useState('');
   const [contextRetry, setContextRetry] = useState(0);
@@ -122,35 +121,32 @@ export default function DODWorkspace() {
   const labelFor = (action: Action) => action === 'forward' && assignment?.role === 'local' ? 'Approve and forward' : ACTIONS[action];
   const isForm = panel !== null && panel !== 'detail';
   const isDraftForm = panel === 'new' || panel === 'edit';
-  const heading = context?.can_configure ? 'DOD administration' : level?.name ?? 'DOD reporting';
+  if (embedded && !assignment && !contextError) return null;
+  const Heading = embedded ? 'h2' : 'h1';
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#111e36] via-[#172b49] to-[#214d63] p-5 text-white sm:p-7">
+    <section className="mx-auto max-w-[1480px] space-y-4 print:hidden" aria-label="Council reporting">
+      <div className={`${SURFACE} flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5`}>
         <div className="min-w-0">
-          <p className="mb-2 flex items-center gap-2 text-sm text-sky-100">
-            <span className="h-px w-5 bg-amber-300" aria-hidden="true" /> {assignment?.centre ? `${assignment.centre} · ${assignment.responsibility}` : assignment?.name ?? 'Church Excellence'}
-          </p>
-          <h1 className="break-words text-3xl font-semibold tracking-tight sm:text-4xl">{heading}</h1>
-          {level && <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-200">{level.description}</p>}
+          <Heading className="text-xl font-semibold tracking-tight text-slate-950">Council reporting</Heading>
+          {level && <p className="mt-1 break-words text-sm text-slate-600">
+            {assignment?.centre ? `${assignment.centre} · ${assignment.responsibility}` : assignment?.name} · {level.name}
+          </p>}
+          {level && <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-600">{level.description}</p>}
         </div>
         {assignment?.role === 'operations' && <button type="button" onClick={() => { setReport(null); choose('new'); }}
-          className="btn inline-flex items-center gap-2 bg-white text-slate-950 hover:bg-sky-50 focus:ring-amber-300">
+          className="btn-primary inline-flex items-center gap-2">
           <PlusIcon className="h-5 w-5" aria-hidden="true" /> New report
         </button>}
-      </header>
+      </div>
 
       {contextError && <div role="alert" className={`${SURFACE} p-5 text-sm`}>
         {contextError} <button type="button" className="btn-secondary ml-2" onClick={() => { setContextError(''); setContextRetry(value => value + 1); }}>Retry</button>
       </div>}
-      {!context && !contextError && <p role="status" className={`${SURFACE} p-5 text-sm`}>Loading DOD access…</p>}
-      {context?.can_configure && <DODSetup />}
-      {context && !context.can_configure && !assignment && (
-        <section className={`${SURFACE} p-5`}>
-          <h2 className="font-semibold">DOD access has not been assigned</h2>
-          <p className="mt-1 text-sm text-slate-600">Your platform administrator can assign a reporting role and council.</p>
-        </section>
-      )}
+      {!context && !contextError && <p role="status" className={`${SURFACE} p-5 text-sm`}>Loading reporting access…</p>}
+      {context && !assignment && <p className={`${SURFACE} p-5 text-sm text-slate-600`}>
+        Your platform administrator can assign you a council reporting role.
+      </p>}
       {assignment && <DODProgress role={assignment.role} revision={revision} />}
       {level && <section className={SURFACE}>
         <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-4 sm:px-5">
@@ -185,7 +181,7 @@ export default function DODWorkspace() {
       {notice && <p role="status" className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900">{notice}</p>}
 
       <FinanceDialog open={panel !== null} onClose={() => { if (!busy) setPanel(null); }}
-        title={panel === 'new' ? 'New report' : panel === 'detail' || !panel ? 'DOD report' : labelFor(panel)}>
+        title={panel === 'new' ? 'New report' : panel === 'detail' || !panel ? 'Council report' : labelFor(panel)}>
         <div className="space-y-4 p-5 sm:p-6">
           {detailError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{detailError}</p>}
           {panel === 'detail' && (report ? (
@@ -271,6 +267,6 @@ export default function DODWorkspace() {
           </form>}
         </div>
       </FinanceDialog>
-    </div>
+    </section>
   );
 }

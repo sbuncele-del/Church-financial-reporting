@@ -18,7 +18,6 @@ const FINANCE_LINKS = [
 ];
 const ADMIN_LINKS = [
   { name: 'Users', href: '/settings/users', icon: UsersIcon, adminOnly: true },
-  { name: 'DOD Reporting', href: '/dod', icon: ClipboardDocumentListIcon },
   { name: 'Settings', href: '/settings', icon: Cog6ToothIcon },
   { name: 'Help & Guide', href: '/help', icon: QuestionMarkCircleIcon },
 ];
@@ -62,8 +61,8 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
             </Link>
             <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
-              <NavLink to="/dod" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
-                <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> DOD Setup
+              <NavLink to="/platform/reporting-access" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+                <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Reporting access
               </NavLink>
             </div>
           </>
@@ -90,6 +89,10 @@ function WorkspaceSidebar({ onNavigate, onSignOut, onClose }: {
                 </div>
               )}
             </div>}
+            {!user?.church_id && <NavLink to={FINANCIAL_PATH + '/reports'} end onClick={onNavigate}
+              className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <DocumentChartBarIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Reports
+            </NavLink>}
             <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
               {ADMIN_LINKS.filter(item => !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (

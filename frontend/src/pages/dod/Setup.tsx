@@ -98,7 +98,8 @@ export default function DODSetup() {
   const actionDisabled = busy || !setup.nodes.some(node => node.level === councilFor(role));
 
   return (
-    <div className="space-y-4">
+    <div className="mx-auto max-w-[1480px] space-y-4">
+      <h1 className="text-3xl font-semibold tracking-tight text-slate-950">Reporting access</h1>
       {error && <p role="alert" className="rounded-xl bg-rose-50 p-4 text-sm text-rose-900">{error}</p>}
       {notice && <p role="status" className="rounded-xl bg-teal-50 p-4 text-sm text-teal-900">{notice}</p>}
       <div className="grid gap-4 lg:grid-cols-2">

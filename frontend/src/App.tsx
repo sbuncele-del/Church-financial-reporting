@@ -15,7 +15,7 @@ import Register from './pages/auth/Register'
 
 // Dashboard Pages
 import ChurchDashboard from './pages/ChurchDashboard'
-import DODWorkspace from './pages/dod/DODWorkspace'
+import ReportingAccess from './pages/dod/Setup'
 import Settings from './pages/Settings'
 import Users from './pages/settings/Users'
 import Help from './pages/Help'
@@ -63,7 +63,7 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuthStore()
 
   if (isAuthenticated) {
-    return <Navigate to={user?.role === 'super_admin' ? '/platform' : user?.church_id ? '/dashboard' : '/dod'} replace />
+    return <Navigate to={user?.role === 'super_admin' ? '/platform' : user?.church_id ? '/dashboard' : '/solar/resources/financial/reports'} replace />
   }
 
   return <>{children}</>
@@ -78,7 +78,7 @@ function SuperAdminRoute({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
-  const { isAuthenticated, setUser, token } = useAuthStore()
+  const { isAuthenticated, setUser, token, user } = useAuthStore()
 
   // Refresh user data from server on app load to ensure church_id and role are current
   useEffect(() => {
@@ -110,7 +110,8 @@ function App() {
         <ProtectedRoute><DashboardLayout /></ProtectedRoute>
       }>
         <Route path="/dashboard" element={<ChurchDashboard />} />
-        <Route path="/dod" element={<DODWorkspace />} />
+        <Route path="/dod" element={<Navigate to={user?.role === 'super_admin'
+          ? '/platform/reporting-access' : '/solar/resources/financial/reports'} replace />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/settings/users" element={<Users />} />
         <Route path="/help" element={<Help />} />
@@ -160,6 +161,7 @@ function App() {
         <SuperAdminRoute><DashboardLayout /></SuperAdminRoute>
       }>
         <Route path="/platform" element={<PlatformDashboard />} />
+        <Route path="/platform/reporting-access" element={<ReportingAccess />} />
         <Route path="/platform/church/:id" element={<ChurchDetail />} />
       </Route>
 
