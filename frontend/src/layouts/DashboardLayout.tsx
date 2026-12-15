@@ -8,6 +8,7 @@ import {
   HomeIcon, ArrowTrendingUpIcon, ArrowTrendingDownIcon, ChartBarIcon, Cog6ToothIcon,
   ArrowRightOnRectangleIcon, Bars3Icon, XMarkIcon, ChevronDownIcon, CurrencyDollarIcon,
   DocumentChartBarIcon, ClipboardDocumentListIcon, GlobeAltIcon, BuildingLibraryIcon, UsersIcon, QuestionMarkCircleIcon, Squares2X2Icon,
+  BuildingOffice2Icon,
 } from '@heroicons/react/24/outline';
 
 const FINANCIAL_PATH = '/solar/resources/financial';
@@ -34,7 +35,8 @@ function WorkspaceSidebar({ reportingRole, onNavigate, onSignOut, onClose }: {
   const { pathname } = useLocation();
   const technical = reportingRole === 'system_admin';
   const isSuperAdmin = user?.role === 'super_admin';
-  const showFinance = !technical && Boolean(reportingRole || user?.role === 'admin' || user?.role === 'finance');
+  const isCouncilRole = ['apostle','operator','global_admin','global_member','national_admin','national_member','council_admin'].includes(user?.role ?? '');
+  const showFinance = !technical && Boolean(reportingRole || user?.role === 'admin' || user?.role === 'finance' || user?.role === 'council_admin' || user?.role === 'ops_finance');
   const [financeOpen, setFinanceOpen] = useState(true);
   const isFinance = pathname === FINANCIAL_PATH || pathname.startsWith(FINANCIAL_PATH + '/');
 
@@ -45,7 +47,11 @@ function WorkspaceSidebar({ reportingRole, onNavigate, onSignOut, onClose }: {
           <img src="/favicon.svg" className="h-10 w-10 shrink-0" alt="" />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-slate-950">Church Excellence</p>
-            <p className="truncate text-xs text-slate-600">{isSuperAdmin ? "God's Eye Platform" : user?.church_name}</p>
+            <p className="truncate text-xs text-slate-600">
+              {isSuperAdmin ? "God's Eye Platform"
+                : isCouncilRole ? (user?.org_unit_type === 'apostles_table' ? "Apostles' Table" : user?.org_unit_type === 'global_council' ? 'Global Council' : user?.org_unit_type === 'national_council' ? 'National Council' : 'Council')
+                : user?.church_name}
+            </p>
           </div>
         </div>
         {onClose && <button type="button" aria-label="Close navigation" onClick={onClose}
@@ -60,14 +66,34 @@ function WorkspaceSidebar({ reportingRole, onNavigate, onSignOut, onClose }: {
             <NavLink to="/platform" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <GlobeAltIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Platform Overview
             </NavLink>
-            <Link to="/platform" onClick={onNavigate} className={`${LINK} ${LINK_IDLE}`}>
+            <NavLink to="/platform" onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <BuildingLibraryIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> All Organisations
-            </Link>
+            </NavLink>
+            <NavLink to="/councils" onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <BuildingOffice2Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> Council Hierarchy
+            </NavLink>
             <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
               <NavLink to="/platform/reporting-access" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
                 <ClipboardDocumentListIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Reporting access
               </NavLink>
+            </div>
+          </>
+        ) : isCouncilRole ? (
+          <>
+            <NavLink to="/councils" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+              <GlobeAltIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Council Overview
+            </NavLink>
+            <NavLink to="/councils" onClick={onNavigate} className={({ isActive }) => `${LINK} ${LINK_IDLE}`}>
+              <BuildingOffice2Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> All Councils
+            </NavLink>
+            <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
+              <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
+              {ADMIN_LINKS.map(({ name, href, icon: Icon }) => (
+                <NavLink key={href} to={href} end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
+                  <Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> {name}
+                </NavLink>
+              ))}
             </div>
           </>
         ) : (
@@ -99,7 +125,7 @@ function WorkspaceSidebar({ reportingRole, onNavigate, onSignOut, onClose }: {
             </NavLink>}
             <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
               <p className="mb-1.5 px-3 text-xs font-semibold text-slate-600">Administration</p>
-              {ADMIN_LINKS.filter(item => technical ? item.name !== 'Settings' : !item.adminOnly || user?.role === 'admin').map(({ name, href, icon: Icon }) => (
+              {ADMIN_LINKS.filter(item => technical ? item.name !== 'Settings' : !item.adminOnly || user?.role === 'admin' || user?.role === 'council_admin').map(({ name, href, icon: Icon }) => (
                 <NavLink key={href} to={href} end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
                   <Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> {name}
                 </NavLink>

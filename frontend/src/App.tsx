@@ -24,6 +24,10 @@ import Help from './pages/Help'
 import PlatformDashboard from './pages/platform/PlatformDashboard'
 import ChurchDetail from './pages/platform/ChurchDetail'
 
+// Council / governance hierarchy pages
+import CouncilsOverview from './pages/councils/CouncilsOverview'
+import CouncilDetail from './pages/councils/CouncilDetail'
+
 // Finance Pages (now under Resources)
 import Income from './pages/finance/Income'
 import Expenses from './pages/finance/Expenses'
@@ -63,7 +67,13 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuthStore()
 
   if (isAuthenticated) {
-    return <Navigate to={user?.role === 'super_admin' ? '/platform' : user?.church_id ? '/dashboard' : '/solar/resources/financial/reports'} replace />
+    const r = user?.role ?? '';
+    const councilOnly = ['apostle','operator','global_admin','global_member','national_admin','national_member'].includes(r);
+    const dest = r === 'super_admin' ? '/platform'
+      : councilOnly ? '/councils'
+      : user?.church_id ? '/dashboard'
+      : '/solar/resources/financial/reports';
+    return <Navigate to={dest} replace />
   }
 
   return <>{children}</>
@@ -74,6 +84,20 @@ function SuperAdminRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuthStore()
   if (!isAuthenticated) return <Navigate to="/login" replace />
   if (user?.role !== 'super_admin') return <Navigate to="/dashboard" replace />
+  return <>{children}</>
+}
+
+// Council-tier route: super_admin + any council/national/global/apostle/operator role
+const COUNCIL_ROLES = new Set([
+  'super_admin','operator','apostle',
+  'global_admin','global_member',
+  'national_admin','national_member',
+  'council_admin',
+]);
+function CouncilRoute({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated, user } = useAuthStore()
+  if (!isAuthenticated) return <Navigate to="/login" replace />
+  if (!user || !COUNCIL_ROLES.has(user.role)) return <Navigate to="/dashboard" replace />
   return <>{children}</>
 }
 
@@ -163,6 +187,14 @@ function App() {
         <Route path="/platform" element={<PlatformDashboard />} />
         <Route path="/platform/reporting-access" element={<ReportingAccess />} />
         <Route path="/platform/church/:id" element={<ChurchDetail />} />
+      </Route>
+
+      {/* Council / governance hierarchy routes — council-tier roles */}
+      <Route element={
+        <CouncilRoute><DashboardLayout /></CouncilRoute>
+      }>
+        <Route path="/councils" element={<CouncilsOverview />} />
+        <Route path="/councils/:id" element={<CouncilDetail />} />
       </Route>
 
       {/* Landing Page - only for unauthenticated users */}
