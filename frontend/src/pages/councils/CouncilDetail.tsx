@@ -6,8 +6,6 @@ import {
   ArrowPathIcon,
   ArrowLeftIcon,
   BuildingOffice2Icon,
-  UsersIcon,
-  BuildingLibraryIcon,
   ArrowTrendingUpIcon,
   ArrowTrendingDownIcon,
   ScaleIcon,

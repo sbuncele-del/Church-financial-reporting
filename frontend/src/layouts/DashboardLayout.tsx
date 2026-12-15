@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Dialog } from '@headlessui/react';
-import { Outlet, Navigate, NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useReportingContext } from '../pages/dod/useReportingContext';
 import { roleName, type Role } from '../pages/dod/model';
 import { useAuthStore } from '../stores/authStore';
@@ -84,7 +84,7 @@ function WorkspaceSidebar({ reportingRole, onNavigate, onSignOut, onClose }: {
             <NavLink to="/councils" end onClick={onNavigate} className={({ isActive }) => `${LINK} ${isActive ? LINK_ACTIVE : LINK_IDLE}`}>
               <GlobeAltIcon className="h-5 w-5 shrink-0" aria-hidden="true" /> Council Overview
             </NavLink>
-            <NavLink to="/councils" onClick={onNavigate} className={({ isActive }) => `${LINK} ${LINK_IDLE}`}>
+            <NavLink to="/councils" onClick={onNavigate} className={() => `${LINK} ${LINK_IDLE}`}>
               <BuildingOffice2Icon className="h-5 w-5 shrink-0" aria-hidden="true" /> All Councils
             </NavLink>
             <div role="group" aria-label="Administration" className="mt-5 border-t border-slate-200 pt-4">
