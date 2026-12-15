@@ -36,4 +36,26 @@ export const platformService = {
     });
     return res.data;
   },
+
+  // ── Council / org-unit hierarchy ──────────────────────────────────────────
+  async getCouncils(params?: { type?: string; parent_id?: number }) {
+    const res = await api.get('/councils', { params });
+    return res.data;
+  },
+
+  async getCouncil(id: number) {
+    const res = await api.get(`/councils/${id}`);
+    return res.data;
+  },
+
+  async createCouncil(payload: {
+    name: string;
+    type: 'local_church' | 'national_council' | 'global_council' | 'apostles_table';
+    parent_id?: number;
+    country?: string;
+    city?: string;
+  }) {
+    const res = await api.post('/councils', payload);
+    return res.data;
+  },
 };

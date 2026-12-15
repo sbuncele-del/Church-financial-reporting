@@ -12,13 +12,58 @@ export interface User {
   role: UserRole;
   church_id?: number;
   church_name?: string;
+  org_unit_id?: number;
+  org_unit_type?: OrgUnitType;
+  org_unit_parent_id?: number;
   is_active: boolean;
-  is_verified: boolean;
+  is_verified?: boolean;
   created_at: string;
   last_login?: string;
 }
 
-export type UserRole = 'super_admin' | 'admin' | 'finance' | 'leader' | 'member';
+export type UserRole =
+  | 'super_admin'
+  // Legacy (still supported for backward compat)
+  | 'admin' | 'finance' | 'leader' | 'member'
+  // Operations tier (congregation/data-capture)
+  | 'ops_finance' | 'ops_leader' | 'ops_member'
+  // Local Church Council
+  | 'council_admin' | 'council_member'
+  // National Church Council
+  | 'national_admin' | 'national_member'
+  // Global Church Council
+  | 'global_admin' | 'global_member'
+  // Apostles Table
+  | 'apostle'
+  // Platform operator
+  | 'operator';
+
+export type OrgUnitType =
+  | 'local_church'
+  | 'national_council'
+  | 'global_council'
+  | 'apostles_table';
+
+export interface OrgUnit {
+  id: number;
+  name: string;
+  type: OrgUnitType;
+  parent_id?: number;
+  parent_name?: string;
+  country?: string;
+  city?: string;
+  created_at: string;
+  // Aggregated (from GET /api/v1/councils/:id)
+  member_count?: number;
+  church_count?: number;
+  income_mtd?: number;
+  expenses_mtd?: number;
+  net_mtd?: number;
+  income_ytd?: number;
+  expenses_ytd?: number;
+  net_ytd?: number;
+  children?: Pick<OrgUnit, 'id' | 'name' | 'type'>[];
+}
 
 export interface LoginRequest {
   email: string;

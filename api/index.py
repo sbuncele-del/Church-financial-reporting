@@ -184,6 +184,20 @@ def init_db():
     try:
         cur = get_dict_cursor(conn)
         
+        # ── Org-unit hierarchy (Operations → Local → National → Global → Apostles) ──
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS org_units (
+                id SERIAL PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                type VARCHAR(50) NOT NULL
+                    CHECK (type IN ('local_church','national_council','global_council','apostles_table')),
+                parent_id INTEGER REFERENCES org_units(id),
+                country VARCHAR(100),
+                city VARCHAR(100),
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        """)
+
         # Churches table
         cur.execute("""
             CREATE TABLE IF NOT EXISTS churches (
@@ -191,9 +205,11 @@ def init_db():
                 name VARCHAR(255) NOT NULL,
                 city VARCHAR(255),
                 country VARCHAR(255) DEFAULT 'South Africa',
+                org_unit_id INTEGER REFERENCES org_units(id),
                 created_at TIMESTAMP DEFAULT NOW()
             )
         """)
+        cur.execute("ALTER TABLE churches ADD COLUMN IF NOT EXISTS org_unit_id INTEGER REFERENCES org_units(id)")
         
         # Users table
         cur.execute("""
@@ -203,12 +219,14 @@ def init_db():
                 password_hash VARCHAR(255) NOT NULL,
                 first_name VARCHAR(255),
                 last_name VARCHAR(255),
-                role VARCHAR(50) DEFAULT 'member',
+                role VARCHAR(50) DEFAULT 'ops_member',
                 church_id INTEGER REFERENCES churches(id),
+                org_unit_id INTEGER REFERENCES org_units(id),
                 is_active BOOLEAN DEFAULT TRUE,
                 created_at TIMESTAMP DEFAULT NOW()
             )
         """)
+        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS org_unit_id INTEGER REFERENCES org_units(id)")
         
         # Sessions table
         cur.execute("""
@@ -415,6 +433,48 @@ def init_db():
             )
         """)
         
+        # ── Hierarchy migration: seed org_units from churches ──────────────────
+        # Insert any church that doesn't yet have an org_unit row
+        cur.execute("""
+            INSERT INTO org_units (name, type, country, city, created_at)
+            SELECT c.name, 'local_church', COALESCE(c.country,'South Africa'), c.city, c.created_at
+            FROM churches c
+            WHERE NOT EXISTS (
+                SELECT 1 FROM org_units ou
+                WHERE ou.name = c.name AND ou.type = 'local_church'
+            )
+        """)
+        # Link churches → org_units by name match
+        cur.execute("""
+            UPDATE churches c
+            SET org_unit_id = ou.id
+            FROM org_units ou
+            WHERE ou.name = c.name AND ou.type = 'local_church'
+              AND c.org_unit_id IS NULL
+        """)
+        # Migrate users: set org_unit_id from their church's org_unit
+        cur.execute("""
+            UPDATE users u
+            SET org_unit_id = c.org_unit_id
+            FROM churches c
+            WHERE u.church_id = c.id
+              AND c.org_unit_id IS NOT NULL
+              AND u.org_unit_id IS NULL
+        """)
+        # Migrate legacy role names → new role names (non-destructive, skips if already new)
+        cur.execute("""
+            UPDATE users SET role = 'council_admin'   WHERE role = 'admin'
+        """)
+        cur.execute("""
+            UPDATE users SET role = 'ops_finance'     WHERE role = 'finance'
+        """)
+        cur.execute("""
+            UPDATE users SET role = 'ops_leader'      WHERE role = 'leader'
+        """)
+        cur.execute("""
+            UPDATE users SET role = 'ops_member'      WHERE role = 'member'
+        """)
+
         conn.commit()
         return True
     except Exception as e:
@@ -542,7 +602,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             with get_dict_cursor(conn) as cur:
                 user, assignment = self._finance_identity(cur)
-                if dod.technical_account(assignment) or dod.centre_finance_only(assignment) or user['role'] not in ('admin', 'finance'):
+                if dod.technical_account(assignment) or dod.centre_finance_only(assignment) or user['role'] not in ('admin', 'council_admin', 'ops_finance', 'finance'):
                     raise dod.DODError("This finance action requires church finance access.", 403)
         except dod.DODError as error:
             conn.rollback()
@@ -734,7 +794,7 @@ class handler(BaseHTTPRequestHandler):
                 auth_user = self.get_auth_user()
                 if not auth_user:
                     self.send_json({"error": "Authentication required"}, 401)
-                elif auth_user['role'] not in ('admin', 'super_admin'):
+                elif auth_user['role'] not in ('admin', 'council_admin', 'national_admin', 'global_admin', 'apostle', 'operator', 'super_admin'):
                     self.send_json({"error": "Admin access required"}, 403)
                 else:
                     cur.execute("""
@@ -969,6 +1029,92 @@ class handler(BaseHTTPRequestHandler):
                     else:
                         self.send_json({"error": "Unknown sub-resource"}, 404)
             # ── END PLATFORM ENDPOINTS ────────────────────────────────────
+
+            # ── COUNCIL / ORG-UNIT HIERARCHY ENDPOINTS ────────────────────
+
+            # GET /api/v1/councils — list all org_units (super_admin/apostle/global/national admins)
+            elif path == '/api/v1/councils':
+                user = self.get_auth_user()
+                COUNCIL_ROLES = ('super_admin','apostle','operator','global_admin','global_member',
+                                 'national_admin','national_member','council_admin')
+                if not user or user.get('role') not in COUNCIL_ROLES:
+                    self.send_json({"error": "Insufficient access"}, 403)
+                else:
+                    tier = query.get('type', [None])[0]
+                    parent = query.get('parent_id', [None])[0]
+                    sql = "SELECT ou.*, p.name AS parent_name FROM org_units ou LEFT JOIN org_units p ON p.id=ou.parent_id"
+                    wheres, params = [], []
+                    # Scope: national admins see only their own national council + its local children
+                    if user['role'] == 'national_admin':
+                        wheres.append("(ou.id=%s OR ou.parent_id=%s)")
+                        params += [user['org_unit_id'], user['org_unit_id']]
+                    elif user['role'] in ('national_member',):
+                        wheres.append("ou.id=%s")
+                        params.append(user['org_unit_id'])
+                    if tier:
+                        wheres.append("ou.type=%s"); params.append(tier)
+                    if parent:
+                        wheres.append("ou.parent_id=%s"); params.append(parent)
+                    if wheres:
+                        sql += " WHERE " + " AND ".join(wheres)
+                    sql += " ORDER BY ou.type, ou.name"
+                    cur.execute(sql, params)
+                    self.send_json([dict(r) for r in cur.fetchall()])
+
+            # GET /api/v1/councils/{id} — single org_unit detail + aggregated financials
+            elif path.startswith('/api/v1/councils/'):
+                user = self.get_auth_user()
+                COUNCIL_ROLES = ('super_admin','apostle','operator','global_admin','global_member',
+                                 'national_admin','national_member','council_admin')
+                if not user or user.get('role') not in COUNCIL_ROLES:
+                    self.send_json({"error": "Insufficient access"}, 403)
+                else:
+                    from datetime import date
+                    today = date.today()
+                    month_start = today.replace(day=1).isoformat()
+                    year_start  = today.replace(month=1, day=1).isoformat()
+                    ou_id = path.split('/')[-1]
+                    cur.execute("SELECT * FROM org_units WHERE id=%s", (ou_id,))
+                    ou = cur.fetchone()
+                    if not ou:
+                        self.send_json({"error": "Council not found"}, 404)
+                    else:
+                        result = dict(ou)
+                        # Collect all descendant local_church ids
+                        cur.execute("""
+                            WITH RECURSIVE tree AS (
+                                SELECT id, type FROM org_units WHERE id=%s
+                                UNION ALL
+                                SELECT o.id, o.type FROM org_units o JOIN tree t ON o.parent_id=t.id
+                            )
+                            SELECT c.id FROM churches c
+                            JOIN tree t ON t.id=c.org_unit_id WHERE t.type='local_church'
+                        """, (ou_id,))
+                        church_ids = [r['id'] for r in cur.fetchall()]
+                        if church_ids:
+                            fmt = ','.join(['%s']*len(church_ids))
+                            cur.execute(f"SELECT COUNT(*) AS n FROM members WHERE church_id IN ({fmt})", church_ids)
+                            result['member_count'] = cur.fetchone()['n']
+                            cur.execute(f"SELECT COUNT(DISTINCT id) AS n FROM churches WHERE id IN ({fmt})", church_ids)
+                            result['church_count'] = cur.fetchone()['n']
+                            cur.execute(f"SELECT COALESCE(SUM(amount),0) AS t FROM income_entries WHERE church_id IN ({fmt}) AND date>=%s", church_ids + [month_start])
+                            result['income_mtd'] = float(cur.fetchone()['t'])
+                            cur.execute(f"SELECT COALESCE(SUM(amount),0) AS t FROM expense_entries WHERE church_id IN ({fmt}) AND date>=%s", church_ids + [month_start])
+                            result['expenses_mtd'] = float(cur.fetchone()['t'])
+                            cur.execute(f"SELECT COALESCE(SUM(amount),0) AS t FROM income_entries WHERE church_id IN ({fmt}) AND date>=%s", church_ids + [year_start])
+                            result['income_ytd'] = float(cur.fetchone()['t'])
+                            cur.execute(f"SELECT COALESCE(SUM(amount),0) AS t FROM expense_entries WHERE church_id IN ({fmt}) AND date>=%s", church_ids + [year_start])
+                            result['expenses_ytd'] = float(cur.fetchone()['t'])
+                        else:
+                            result.update({'member_count':0,'church_count':0,'income_mtd':0,'expenses_mtd':0,'income_ytd':0,'expenses_ytd':0})
+                        result['net_mtd'] = result.get('income_mtd',0) - result.get('expenses_mtd',0)
+                        result['net_ytd'] = result.get('income_ytd',0) - result.get('expenses_ytd',0)
+                        # Child org_units
+                        cur.execute("SELECT id,name,type FROM org_units WHERE parent_id=%s ORDER BY name", (ou_id,))
+                        result['children'] = [dict(r) for r in cur.fetchall()]
+                        self.send_json(result)
+
+            # ── END COUNCIL ENDPOINTS ──────────────────────────────────────
 
             # List Churches
             elif path == '/api/v1/churches':
@@ -1299,7 +1445,7 @@ class handler(BaseHTTPRequestHandler):
                 token = auth_header[7:]
                 cur.execute("SELECT role FROM users WHERE id = (SELECT user_id FROM sessions WHERE token = %s)", (token,))
                 auth_user = cur.fetchone()
-                if not auth_user or auth_user['role'] != 'admin':
+                if not auth_user or auth_user['role'] not in ('admin','council_admin','super_admin'):
                     self.send_json({"error": "Admin access required"}, 403)
                     cur.close()
                     conn.close()
@@ -1465,7 +1611,7 @@ class handler(BaseHTTPRequestHandler):
                 auth_user = self.get_auth_user()
                 if not auth_user:
                     self.send_json({"error": "Authentication required"}, 401)
-                elif auth_user['role'] not in ('admin', 'super_admin'):
+                elif auth_user['role'] not in ('admin', 'council_admin', 'national_admin', 'global_admin', 'apostle', 'operator', 'super_admin'):
                     self.send_json({"error": "Admin access required"}, 403)
                 else:
                     email = data.get('email', '').strip().lower()
@@ -1475,7 +1621,10 @@ class handler(BaseHTTPRequestHandler):
                     role = data.get('role', 'member')
                     if not all([email, password, first_name, last_name]):
                         self.send_json({"error": "Email, password, first name and last name are required"}, 400)
-                    elif role not in ('admin', 'finance', 'leader', 'member'):
+                    elif role not in ('council_admin','ops_finance','ops_leader','ops_member',
+                                       'national_admin','national_member',
+                                       'global_admin','global_member','apostle','operator',
+                                       'admin','finance','leader','member'):
                         self.send_json({"error": "Invalid role"}, 400)
                     elif len(password) < 6:
                         self.send_json({"error": "Password must be at least 6 characters"}, 400)
@@ -1483,10 +1632,11 @@ class handler(BaseHTTPRequestHandler):
                         try:
                             password_hash = hash_password(password)
                             cur.execute("""
-                                INSERT INTO users (email, password_hash, first_name, last_name, role, church_id)
-                                VALUES (%s, %s, %s, %s, %s, %s)
-                                RETURNING id, email, first_name, last_name, role, church_id, is_active, created_at
-                            """, (email, password_hash, first_name, last_name, role, auth_user['church_id']))
+                                INSERT INTO users (email, password_hash, first_name, last_name, role, church_id, org_unit_id)
+                                VALUES (%s, %s, %s, %s, %s, %s,
+                                    (SELECT org_unit_id FROM churches WHERE id=%s))
+                                RETURNING id, email, first_name, last_name, role, church_id, org_unit_id, is_active, created_at
+                            """, (email, password_hash, first_name, last_name, role, auth_user['church_id'], auth_user['church_id']))
                             conn.commit()
                             new_user = cur.fetchone()
                             self.send_json(dict(new_user), 201)
@@ -1504,9 +1654,12 @@ class handler(BaseHTTPRequestHandler):
 
                 cur.execute("""
                     SELECT u.id, u.email, u.password_hash, u.first_name, u.last_name,
-                           u.role, u.church_id, u.is_active, c.name AS church_name
+                           u.role, u.church_id, u.org_unit_id, u.is_active,
+                           c.name AS church_name,
+                           ou.type AS org_unit_type, ou.parent_id AS org_unit_parent_id
                     FROM users u
                     LEFT JOIN churches c ON c.id = u.church_id
+                    LEFT JOIN org_units ou ON ou.id = u.org_unit_id
                     WHERE LOWER(u.email) = %s
                 """, (email,))
                 user = cur.fetchone()
@@ -1547,12 +1700,20 @@ class handler(BaseHTTPRequestHandler):
                 password_hashed = hash_password(password)
                 church_name = data.get('church_name', 'My Church')
                 
-                # Create church first
+                # Create org_unit first (local_church tier)
                 cur.execute("""
-                    INSERT INTO churches (name, city, country)
-                    VALUES (%s, %s, %s)
-                    RETURNING id, name, city, country
-                """, (church_name, '', 'South Africa'))
+                    INSERT INTO org_units (name, type, country)
+                    VALUES (%s, 'local_church', 'South Africa')
+                    RETURNING id
+                """, (church_name,))
+                org_unit_id = cur.fetchone()['id']
+
+                # Create church linked to org_unit
+                cur.execute("""
+                    INSERT INTO churches (name, city, country, org_unit_id)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING id, name, city, country, org_unit_id
+                """, (church_name, '', 'South Africa', org_unit_id))
                 church = cur.fetchone()
                 church_id = church['id']
                 
@@ -1593,12 +1754,12 @@ class handler(BaseHTTPRequestHandler):
                         VALUES (%s, %s, %s)
                     """, (name, church_id, sort_order))
                 
-                # Create user
+                # Create user (council_admin = local church admin role in new hierarchy)
                 cur.execute("""
-                    INSERT INTO users (email, password_hash, first_name, last_name, role, church_id)
-                    VALUES (%s, %s, %s, %s, 'admin', %s)
-                    RETURNING id, email, first_name, last_name, role, church_id, is_active
-                """, (email, password_hashed, data.get('first_name', ''), data.get('last_name', ''), church_id))
+                    INSERT INTO users (email, password_hash, first_name, last_name, role, church_id, org_unit_id)
+                    VALUES (%s, %s, %s, %s, 'council_admin', %s, %s)
+                    RETURNING id, email, first_name, last_name, role, church_id, org_unit_id, is_active
+                """, (email, password_hashed, data.get('first_name', ''), data.get('last_name', ''), church_id, org_unit_id))
                 user = cur.fetchone()
                 conn.commit()
                 
@@ -1616,6 +1777,30 @@ class handler(BaseHTTPRequestHandler):
                     "church": dict(church)
                 })
             
+            # Create a new council / org_unit
+            elif path == '/api/v1/councils':
+                auth_user = self.get_auth_user()
+                COUNCIL_ADMIN_ROLES = ('super_admin','apostle','operator','global_admin','national_admin')
+                if not auth_user or auth_user.get('role') not in COUNCIL_ADMIN_ROLES:
+                    self.send_json({"error": "Insufficient access to create councils"}, 403)
+                else:
+                    name = (data.get('name') or '').strip()
+                    ou_type = data.get('type', '')
+                    parent_id = data.get('parent_id')
+                    country = data.get('country', 'South Africa')
+                    city = data.get('city', '')
+                    VALID_TYPES = ('local_church','national_council','global_council','apostles_table')
+                    if not name or ou_type not in VALID_TYPES:
+                        self.send_json({"error": "name and valid type are required"}, 400)
+                    else:
+                        cur.execute("""
+                            INSERT INTO org_units (name, type, parent_id, country, city)
+                            VALUES (%s, %s, %s, %s, %s)
+                            RETURNING *
+                        """, (name, ou_type, parent_id or None, country, city))
+                        conn.commit()
+                        self.send_json(dict(cur.fetchone()), 201)
+
             # Create Assessment
             elif path == '/api/v1/solar/assessments':
                 church_id = data.get('church_id')
@@ -1679,7 +1864,7 @@ class handler(BaseHTTPRequestHandler):
                 token = auth_header[7:]
                 cur.execute("SELECT role FROM users WHERE id = (SELECT user_id FROM sessions WHERE token = %s)", (token,))
                 auth_user = cur.fetchone()
-                if not auth_user or auth_user['role'] != 'admin':
+                if not auth_user or auth_user['role'] not in ('admin','council_admin','super_admin'):
                     self.send_json({"error": "Admin access required"}, 403)
                     cur.close()
                     conn.close()
@@ -1848,7 +2033,7 @@ class handler(BaseHTTPRequestHandler):
                 auth_user = self.get_auth_user()
                 if not auth_user:
                     self.send_json({"error": "Authentication required"}, 401)
-                elif auth_user['role'] not in ('admin', 'super_admin'):
+                elif auth_user['role'] not in ('admin', 'council_admin', 'national_admin', 'global_admin', 'apostle', 'operator', 'super_admin'):
                     self.send_json({"error": "Admin access required"}, 403)
                 else:
                     cur.execute("SELECT id, church_id FROM users WHERE id = %s", (user_id,))
@@ -1861,7 +2046,10 @@ class handler(BaseHTTPRequestHandler):
                             updates.append("first_name = %s"); values.append(data['first_name'])
                         if 'last_name' in data:
                             updates.append("last_name = %s"); values.append(data['last_name'])
-                        if 'role' in data and data['role'] in ('admin', 'finance', 'leader', 'member'):
+                        if 'role' in data and data['role'] in ('council_admin','ops_finance','ops_leader','ops_member',
+                                                                   'national_admin','national_member',
+                                                                   'global_admin','global_member','apostle','operator',
+                                                                   'admin','finance','leader','member'):
                             updates.append("role = %s"); values.append(data['role'])
                         if 'is_active' in data:
                             updates.append("is_active = %s"); values.append(bool(data['is_active']))
