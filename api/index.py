@@ -9,10 +9,142 @@ import re
 import hashlib
 import hmac
 import secrets
-from datetime import datetime
+import urllib.request
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
 import church_dod as dod
+
+# ── Resend email helper ────────────────────────────────────────────────────────
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+FROM_ADDRESS   = 'Church Excellence <noreply@sgbsgroup.co.za>'
+APP_URL        = os.environ.get('APP_URL', 'https://churchexc.vercel.app')
+
+def send_email(to: str, subject: str, html: str) -> bool:
+    if not RESEND_API_KEY:
+        print(f"[email] RESEND_API_KEY not set — skipping email to {to}")
+        return False
+    try:
+        payload = json.dumps({"from": FROM_ADDRESS, "to": [to], "subject": subject, "html": html}).encode()
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=payload,
+            headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return r.status < 300
+    except Exception as e:
+        print(f"[email] send failed to {to}: {e}")
+        return False
+
+# ── Email templates ────────────────────────────────────────────────────────────
+def _email_wrapper(body_html: str) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body{{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}}
+  .wrap{{max-width:560px;margin:40px auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,.08);}}
+  .header{{background:linear-gradient(135deg,#312e81 0%,#4f46e5 100%);padding:36px 40px 32px;text-align:center;}}
+  .header img{{height:48px;width:48px;border-radius:12px;background:#fff;padding:6px;}}
+  .header h1{{color:#fff;margin:16px 0 4px;font-size:22px;font-weight:700;letter-spacing:-.3px;}}
+  .header p{{color:rgba(255,255,255,.75);margin:0;font-size:13px;}}
+  .body{{padding:36px 40px;}}
+  .body p{{margin:0 0 16px;color:#334155;font-size:15px;line-height:1.6;}}
+  .body h2{{margin:0 0 8px;color:#0f172a;font-size:17px;font-weight:600;}}
+  .cred-box{{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:20px 24px;margin:20px 0;}}
+  .cred-box p{{margin:0 0 8px;font-size:14px;color:#64748b;}}
+  .cred-box p:last-child{{margin:0;}}
+  .cred-box strong{{color:#0f172a;font-size:15px;}}
+  .btn{{display:inline-block;margin:8px 0 20px;padding:14px 32px;background:#4f46e5;color:#fff !important;border-radius:10px;font-size:15px;font-weight:600;text-decoration:none;letter-spacing:-.2px;}}
+  .btn:hover{{background:#4338ca;}}
+  .divider{{border:none;border-top:1px solid #e2e8f0;margin:24px 0;}}
+  .footer{{background:#f8fafc;padding:20px 40px;text-align:center;}}
+  .footer p{{margin:0;font-size:12px;color:#94a3b8;line-height:1.6;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <img src="{APP_URL}/favicon.svg" alt="Church Excellence" onerror="this.style.display='none'">
+    <h1>Church Excellence</h1>
+    <p>Financial Stewardship Platform</p>
+  </div>
+  <div class="body">{body_html}</div>
+  <div class="footer">
+    <p>Church Excellence &bull; Powered by SGBS Group<br>
+    <a href="{APP_URL}" style="color:#6366f1;text-decoration:none;">{APP_URL}</a></p>
+    <p style="margin-top:8px;">If you did not request this email, you can safely ignore it.</p>
+  </div>
+</div>
+</body></html>"""
+
+def email_welcome_church(admin_email: str, admin_name: str, church_name: str, password: str) -> bool:
+    body = f"""
+<h2>Welcome to Church Excellence 🎉</h2>
+<p>Hi {admin_name},</p>
+<p>Your church has been registered on the <strong>Church Excellence</strong> financial stewardship platform.
+You are set up as the <strong>Council Administrator</strong> for <strong>{church_name}</strong>.</p>
+<p>Your login credentials are:</p>
+<div class="cred-box">
+  <p>Email address</p>
+  <p><strong>{admin_email}</strong></p>
+  <hr class="divider">
+  <p>Temporary password</p>
+  <p><strong>{password}</strong></p>
+</div>
+<p><a href="{APP_URL}/login" class="btn">Sign in to Church Excellence</a></p>
+<p>Once you sign in, please change your password immediately from <strong>Settings → Account</strong>.</p>
+<hr class="divider">
+<p style="font-size:13px;color:#64748b;">
+  From here you can capture income &amp; tithes, track expenses, generate reports, and manage your team.
+  If you need any help, visit our guide inside the platform.
+</p>"""
+    return send_email(admin_email, f"Welcome to Church Excellence — {church_name}", _email_wrapper(body))
+
+def email_user_invite(user_email: str, user_name: str, church_name: str, role: str, password: str) -> bool:
+    role_labels = {
+        'council_admin': 'Council Administrator', 'ops_finance': 'Finance Officer',
+        'ops_leader': 'Ministry Leader', 'ops_member': 'Member',
+        'admin': 'Administrator', 'finance': 'Finance Officer',
+        'leader': 'Ministry Leader', 'member': 'Member',
+        'national_admin': 'National Council Administrator', 'national_member': 'National Council Member',
+        'global_admin': 'Global Council Administrator', 'global_member': 'Global Council Member',
+        'apostle': "Apostles' Table", 'operator': 'Platform Operator',
+    }
+    role_label = role_labels.get(role, role.replace('_', ' ').title())
+    body = f"""
+<h2>You've been added to Church Excellence</h2>
+<p>Hi {user_name},</p>
+<p>An account has been created for you on the <strong>Church Excellence</strong> platform for
+<strong>{church_name}</strong>. Your role is <strong>{role_label}</strong>.</p>
+<p>Your login credentials are:</p>
+<div class="cred-box">
+  <p>Email address</p>
+  <p><strong>{user_email}</strong></p>
+  <hr class="divider">
+  <p>Temporary password</p>
+  <p><strong>{password}</strong></p>
+</div>
+<p><a href="{APP_URL}/login" class="btn">Sign in now</a></p>
+<p>Please change your password after your first sign-in from <strong>Settings → Account</strong>.</p>"""
+    return send_email(user_email, f"Your Church Excellence account — {church_name}", _email_wrapper(body))
+
+def email_password_reset(user_email: str, user_name: str, reset_token: str) -> bool:
+    reset_url = f"{APP_URL}/reset-password?token={reset_token}"
+    body = f"""
+<h2>Reset your password</h2>
+<p>Hi {user_name},</p>
+<p>We received a request to reset the password for your Church Excellence account.</p>
+<p><a href="{reset_url}" class="btn">Reset my password</a></p>
+<p>This link expires in <strong>1 hour</strong>. If you did not request a password reset,
+you can safely ignore this email — your password will not change.</p>
+<div class="cred-box">
+  <p>Or copy this link into your browser:</p>
+  <p><strong style="word-break:break-all;font-size:13px;">{reset_url}</strong></p>
+</div>"""
+    return send_email(user_email, "Reset your Church Excellence password", _email_wrapper(body))
 
 # Password hashing using PBKDF2 (stdlib, no dependencies)
 HASH_ITERATIONS = 260000
@@ -418,6 +550,18 @@ def init_db():
             )
         """)
         
+        # Password reset tokens
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                token VARCHAR(128) UNIQUE NOT NULL,
+                expires_at TIMESTAMP NOT NULL,
+                used BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        """)
+
         # Members table
         cur.execute("""
             CREATE TABLE IF NOT EXISTS members (
@@ -1639,6 +1783,12 @@ class handler(BaseHTTPRequestHandler):
                             """, (email, password_hash, first_name, last_name, role, auth_user['church_id'], auth_user['church_id']))
                             conn.commit()
                             new_user = cur.fetchone()
+                            # Invite email (non-blocking)
+                            invite_name = f"{first_name} {last_name}".strip() or email
+                            cur.execute("SELECT name FROM churches WHERE id=%s", (auth_user['church_id'],))
+                            ch_row = cur.fetchone()
+                            ch_label = ch_row['name'] if ch_row else 'your church'
+                            email_user_invite(email, invite_name, ch_label, role, password)
                             self.send_json(dict(new_user), 201)
                         except Exception as e:
                             conn.rollback()
@@ -1762,7 +1912,7 @@ class handler(BaseHTTPRequestHandler):
                 """, (email, password_hashed, data.get('first_name', ''), data.get('last_name', ''), church_id, org_unit_id))
                 user = cur.fetchone()
                 conn.commit()
-                
+
                 # Generate token, persist session, and return
                 token = secrets.token_urlsafe(32)
                 cur.execute(
@@ -1770,6 +1920,12 @@ class handler(BaseHTTPRequestHandler):
                     (token, user['id'])
                 )
                 conn.commit()
+
+                # Send welcome email (non-blocking — failure doesn't break registration)
+                plain_password = data.get('password', '')
+                admin_name = f"{data.get('first_name', '')} {data.get('last_name', '')}".strip() or email
+                email_welcome_church(email, admin_name, church_name, plain_password)
+
                 self.send_json({
                     "access_token": token,
                     "token_type": "bearer",
@@ -1800,6 +1956,50 @@ class handler(BaseHTTPRequestHandler):
                         """, (name, ou_type, parent_id or None, country, city))
                         conn.commit()
                         self.send_json(dict(cur.fetchone()), 201)
+
+            # Forgot password — generate reset token and email it
+            elif path == '/api/v1/auth/forgot-password':
+                req_email = (data.get('email') or '').strip().lower()
+                if not req_email:
+                    self.send_json({"error": "Email is required"}, 400)
+                else:
+                    cur.execute("SELECT id, first_name, last_name FROM users WHERE LOWER(email)=%s AND is_active=TRUE", (req_email,))
+                    u = cur.fetchone()
+                    # Always return 200 to prevent user enumeration
+                    if u:
+                        reset_tok = secrets.token_urlsafe(48)
+                        expires = datetime.utcnow() + timedelta(hours=1)
+                        cur.execute(
+                            "INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (%s,%s,%s)",
+                            (u['id'], reset_tok, expires)
+                        )
+                        conn.commit()
+                        uname = f"{u['first_name'] or ''} {u['last_name'] or ''}".strip() or req_email
+                        email_password_reset(req_email, uname, reset_tok)
+                    self.send_json({"message": "If that email exists, a reset link has been sent."})
+
+            # Reset password — consume token and set new password
+            elif path == '/api/v1/auth/reset-password':
+                token_val = (data.get('token') or '').strip()
+                new_pw    = (data.get('password') or '')
+                if not token_val or len(new_pw) < 8:
+                    self.send_json({"error": "Token and a password of at least 8 characters are required"}, 400)
+                else:
+                    cur.execute("""
+                        SELECT prt.id, prt.user_id, prt.expires_at, prt.used
+                        FROM password_reset_tokens prt
+                        WHERE prt.token=%s
+                    """, (token_val,))
+                    row = cur.fetchone()
+                    if not row or row['used'] or row['expires_at'] < datetime.utcnow():
+                        self.send_json({"error": "This reset link is invalid or has expired."}, 400)
+                    else:
+                        new_hash = hash_password(new_pw)
+                        cur.execute("UPDATE users SET password_hash=%s WHERE id=%s", (new_hash, row['user_id']))
+                        cur.execute("UPDATE password_reset_tokens SET used=TRUE WHERE id=%s", (row['id'],))
+                        cur.execute("DELETE FROM sessions WHERE user_id=%s", (row['user_id'],))
+                        conn.commit()
+                        self.send_json({"message": "Password updated. Please sign in with your new password."})
 
             # Create Assessment
             elif path == '/api/v1/solar/assessments':

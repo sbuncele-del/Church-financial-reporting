@@ -105,7 +105,9 @@ export default function Login() {
       <div className="mt-6 space-y-3 text-center">
         <p className="text-sm text-gray-500">
           Forgot your password?{' '}
-          <span className="text-gray-600 font-medium">Contact your church admin to reset it.</span>
+          <Link to="/forgot-password" className="text-primary-600 hover:text-primary-700 font-medium">
+            Reset it here
+          </Link>
         </p>
         <p className="text-sm text-gray-600">
           Don't have an account?{' '}

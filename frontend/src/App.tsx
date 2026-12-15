@@ -12,6 +12,8 @@ import About from './pages/About'
 // Auth Pages
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
+import ForgotPassword from './pages/auth/ForgotPassword'
+import ResetPassword from './pages/auth/ResetPassword'
 
 // Dashboard Pages
 import ChurchDashboard from './pages/ChurchDashboard'
@@ -127,6 +129,8 @@ function App() {
         <Route path="/register" element={
           <PublicRoute><Register /></PublicRoute>
         } />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
       </Route>
       
       {/* Protected Routes */}
