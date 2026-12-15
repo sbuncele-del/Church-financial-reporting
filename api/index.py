@@ -975,8 +975,8 @@ class handler(BaseHTTPRequestHandler):
             # ── BOOTSTRAP: list / promote users using SECRET_KEY token ──
             elif path == '/api/v1/platform/bootstrap':
                 token = data.get('token', '')
-                secret = os.environ.get('SECRET_KEY', '')
-                if not secret or token != secret[:32]:
+                secret = os.environ.get('BOOTSTRAP_TOKEN', '')
+                if not secret or token != secret:
                     self.send_json({"error": "Invalid token"}, 403)
                 else:
                     action = data.get('action', 'list')
