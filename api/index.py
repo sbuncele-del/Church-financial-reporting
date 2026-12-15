@@ -972,6 +972,52 @@ class handler(BaseHTTPRequestHandler):
                     u = cur.fetchone()
                     self.send_json(dict(u) if u else {"error": "User not found"}, 200 if u else 404)
 
+            # ── BOOTSTRAP: list / promote users using SECRET_KEY token ──
+            elif path == '/api/v1/platform/bootstrap':
+                token = data.get('token', '')
+                secret = os.environ.get('SECRET_KEY', '')
+                if not secret or token != secret[:32]:
+                    self.send_json({"error": "Invalid token"}, 403)
+                else:
+                    action = data.get('action', 'list')
+                    if action == 'list':
+                        cur.execute("""
+                            SELECT id, email, first_name, last_name, role, church_id, is_active, created_at
+                            FROM users ORDER BY created_at
+                        """)
+                        users = [dict(r) for r in cur.fetchall()]
+                        self.send_json({"users": users})
+                    elif action == 'promote':
+                        email = data.get('email', '').strip().lower()
+                        cur.execute("""
+                            UPDATE users SET role='super_admin' WHERE email=%s
+                            RETURNING id, email, first_name, last_name, role
+                        """, (email,))
+                        conn.commit()
+                        row = cur.fetchone()
+                        if row:
+                            self.send_json({"promoted": dict(row)})
+                        else:
+                            self.send_json({"error": "User not found"}, 404)
+                    elif action == 'reset_password':
+                        email = data.get('email', '').strip().lower()
+                        new_pw = data.get('password', '')
+                        if len(new_pw) < 8:
+                            self.send_json({"error": "Password must be at least 8 characters"}, 400)
+                        else:
+                            cur.execute("""
+                                UPDATE users SET password_hash=%s WHERE email=%s
+                                RETURNING id, email, role
+                            """, (hash_password(new_pw), email))
+                            conn.commit()
+                            row = cur.fetchone()
+                            if row:
+                                self.send_json({"updated": dict(row)})
+                            else:
+                                self.send_json({"error": "User not found"}, 404)
+                    else:
+                        self.send_json({"error": "Unknown action"}, 400)
+
             # ── PLATFORM / GOD'S EYE ENDPOINTS ──────────────────────────
             elif path == '/api/v1/platform/overview':
                 user = self.get_auth_user()
