@@ -1775,6 +1775,10 @@ class handler(BaseHTTPRequestHandler):
                         row = cur.fetchone()
                         self.send_json({"promoted": dict(row)} if row else {"error": "Not found"}, 200 if row else 404)
                     elif action == 'delete':
+                        cur.execute("SELECT id FROM users WHERE LOWER(email)=LOWER(%s)", (email,))
+                        user_row = cur.fetchone()
+                        if user_row:
+                            cur.execute("DELETE FROM sessions WHERE user_id=%s", (user_row['id'],))
                         cur.execute("DELETE FROM users WHERE LOWER(email)=LOWER(%s) RETURNING id,email", (email,))
                         conn.commit()
                         row = cur.fetchone()
