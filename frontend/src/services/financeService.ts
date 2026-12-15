@@ -13,6 +13,10 @@ import type {
   Budget,
   BudgetCreate,
   BudgetItemCreate,
+  BankEntry,
+  BankEntryCreate,
+  Reconciliation,
+  ReconciliationCreate,
 } from '../types';
 import { useAuthStore } from '../stores/authStore';
 
@@ -213,6 +217,57 @@ export const financeService = {
 
   async deleteBudgetItem(budgetId: number, itemId: number): Promise<void> {
     await api.delete(`/finance/budgets/${budgetId}/items/${itemId}`);
+  },
+
+  // ── Dual-control workflow ──────────────────────────────────────────────────
+
+  async getPendingReview(): Promise<Income[]> {
+    const response = await api.get<Income[]>('/finance/income/pending-review');
+    return response.data;
+  },
+
+  async reviewIncome(id: number, action: 'confirm' | 'dispute', note?: string): Promise<Income> {
+    const response = await api.post<Income>(`/finance/income/${id}/review`, { action, note });
+    return response.data;
+  },
+
+  // Bank entries
+  async getBankEntries(params?: { start_date?: string; end_date?: string }): Promise<BankEntry[]> {
+    const response = await api.get<BankEntry[]>('/finance/bank-entries', {
+      params: { ...params, church_id: getChurchId() },
+    });
+    return Array.isArray(response.data) ? response.data : [];
+  },
+
+  async createBankEntry(data: BankEntryCreate): Promise<BankEntry> {
+    const response = await api.post<BankEntry>('/finance/bank-entries', {
+      ...data,
+      church_id: getChurchId(),
+    });
+    return response.data;
+  },
+
+  // Reconciliations
+  async getReconciliations(): Promise<Reconciliation[]> {
+    const response = await api.get<Reconciliation[]>('/finance/reconciliations');
+    return Array.isArray(response.data) ? response.data : [];
+  },
+
+  async getReconciliation(id: number): Promise<Reconciliation> {
+    const response = await api.get<Reconciliation>(`/finance/reconciliations/${id}`);
+    return response.data;
+  },
+
+  async createReconciliation(data: ReconciliationCreate): Promise<Reconciliation> {
+    const response = await api.post<Reconciliation>('/finance/reconciliations', {
+      ...data,
+      church_id: getChurchId(),
+    });
+    return response.data;
+  },
+
+  async signReconciliation(id: number, note?: string): Promise<void> {
+    await api.post(`/finance/reconciliations/${id}/sign`, { note });
   },
 };
 

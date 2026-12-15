@@ -169,6 +169,8 @@ export interface ExpenseCategory {
   created_at: string;
 }
 
+export type WorkflowStatus = 'pending_review' | 'confirmed' | 'disputed';
+
 export interface Income {
   dod_report_id?: number | null;
   reporting_currency?: string | null;
@@ -183,11 +185,73 @@ export interface Income {
   payment_method: PaymentMethod;
   reference_number?: string;
   description?: string;
-  status: TransactionStatus;
+  status: TransactionStatus | WorkflowStatus;
+  captured_by?: number;
+  captured_by_name?: string;
+  reviewed_by?: number;
+  reviewed_by_name?: string;
+  reviewed_at?: string;
+  review_note?: string;
+  recon_id?: number;
   created_by?: number;
   created_at: string;
   category_name?: string;
   member_name?: string;
+}
+
+export interface BankEntry {
+  id: number;
+  church_id: number;
+  date: string;
+  description?: string;
+  amount: number;
+  reference?: string;
+  entry_type: 'deposit' | 'withdrawal';
+  recon_id?: number;
+  created_by?: number;
+  created_at: string;
+}
+
+export interface BankEntryCreate {
+  date: string;
+  amount: number;
+  description?: string;
+  reference?: string;
+  entry_type?: 'deposit' | 'withdrawal';
+}
+
+export interface ReconSignOff {
+  id: number;
+  recon_id: number;
+  user_id: number;
+  signed_by_name: string;
+  level: 'branch' | 'national' | 'global' | 'apostle';
+  note?: string;
+  created_at: string;
+}
+
+export interface Reconciliation {
+  id: number;
+  church_id: number;
+  church_name?: string;
+  period_start: string;
+  period_end: string;
+  total_captured: number;
+  total_bank: number;
+  difference: number;
+  status: 'draft' | 'branch_signed' | 'national_signed' | 'global_signed' | 'apostle_signed';
+  notes?: string;
+  created_by?: number;
+  created_at: string;
+  sign_offs?: ReconSignOff[];
+  income_entries?: Income[];
+  bank_entries?: BankEntry[];
+}
+
+export interface ReconciliationCreate {
+  period_start: string;
+  period_end: string;
+  notes?: string;
 }
 
 export interface IncomeCreate {

@@ -3,13 +3,19 @@ import { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { format, parseISO } from 'date-fns';
 import toast from 'react-hot-toast';
-import { ArrowDownLeftIcon, PlusIcon, TrashIcon, PencilIcon } from '@heroicons/react/24/outline';
+import { ArrowDownLeftIcon, PlusIcon, TrashIcon, PencilIcon, CheckCircleIcon, XCircleIcon } from '@heroicons/react/24/outline';
 import { financeService } from '../../services/financeService';
 import { memberService } from '../../services/memberService';
 import { FinanceDialog, FinanceHeader, FinanceMetric, LedgerSearch, heroActionClass, surfaceClass, workspaceClass } from './FinanceWorkspace';
 import { currencyLabel } from '../dod/model';
 import { useReportingContext } from '../dod/useReportingContext';
 import type { Income, IncomeCategory, MemberSummary, IncomeCreate } from '../../types';
+
+const WORKFLOW_BADGES: Record<string, string> = {
+  pending_review: 'bg-amber-100 text-amber-800',
+  confirmed:      'bg-green-100 text-green-800',
+  disputed:       'bg-red-100 text-red-800',
+};
 
 // Fallback categories when backend is unreachable
 const FALLBACK_INCOME_CATEGORIES: IncomeCategory[] = [
@@ -217,6 +223,7 @@ export default function IncomePage() {
                   <th scope="col" role="columnheader">Donor</th>
                   <th scope="col" role="columnheader">Amount</th>
                   <th scope="col" role="columnheader">Method</th>
+                  <th scope="col" role="columnheader">Status</th>
                   <th scope="col" role="columnheader">Actions</th>
                 </tr>
               </thead>
@@ -238,8 +245,31 @@ export default function IncomePage() {
                       {currencyLabel(String(income.amount), income.reporting_currency ?? 'ZAR')}
                     </td>
                     <td role="cell" data-label="Method" className="capitalize">{(income.payment_method || 'cash').replace('_', ' ')}</td>
+                    <td role="cell" data-label="Status">
+                      {income.status && WORKFLOW_BADGES[income.status] ? (
+                        <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${WORKFLOW_BADGES[income.status]}`}>
+                          {income.status === 'pending_review' ? 'Pending' : income.status.charAt(0).toUpperCase() + income.status.slice(1)}
+                        </span>
+                      ) : null}
+                    </td>
                     <td role="cell" data-label="Actions">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1">
+                        {income.status === 'pending_review' && user?.id !== income.captured_by && (
+                          <>
+                            <button
+                              onClick={async () => { await financeService.reviewIncome(income.id, 'confirm'); loadData(); toast.success('Confirmed'); }}
+                              className="rounded p-1.5 hover:bg-green-50" title="Confirm" aria-label="Confirm entry"
+                            >
+                              <CheckCircleIcon className="w-4 h-4 text-green-600" />
+                            </button>
+                            <button
+                              onClick={async () => { await financeService.reviewIncome(income.id, 'dispute'); loadData(); toast.error('Disputed'); }}
+                              className="rounded p-1.5 hover:bg-red-50" title="Dispute" aria-label="Dispute entry"
+                            >
+                              <XCircleIcon className="w-4 h-4 text-red-500" />
+                            </button>
+                          </>
+                        )}
                         {income.can_edit !== false && mayCapture && <>
                           <button
                             onClick={() => handleEdit(income)}

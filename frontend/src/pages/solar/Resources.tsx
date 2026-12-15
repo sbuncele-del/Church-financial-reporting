@@ -97,6 +97,7 @@ const financialQuickLinks = [
   { name: 'Expenses', href: '/solar/resources/financial/expenses', icon: '📤', color: 'red' },
   { name: 'Budget', href: '/solar/resources/financial/budget', icon: '📋', color: 'blue' },
   { name: 'Reports', href: '/solar/resources/financial/reports', icon: '📊', color: 'purple' },
+  { name: 'Reconciliation', href: '/solar/resources/financial/reconciliation', icon: '✅', color: 'teal' },
 ];
 
 export default function Resources() {

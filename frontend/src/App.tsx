@@ -36,6 +36,7 @@ import Expenses from './pages/finance/Expenses'
 import Reports from './pages/finance/Reports'
 import Budget from './pages/finance/Budget'
 import FinancialDashboard from './pages/finance/FinancialDashboard'
+import Reconciliation from './pages/finance/Reconciliation'
 
 // Members (now under Love & Care)
 import Members from './pages/Members'
@@ -175,6 +176,7 @@ function App() {
         <Route path="/solar/resources/financial/expenses" element={<Expenses />} />
         <Route path="/solar/resources/financial/budget" element={<Budget />} />
         <Route path="/solar/resources/financial/reports" element={<Reports />} />
+        <Route path="/solar/resources/financial/reconciliation" element={<Reconciliation />} />
         <Route path="/solar/resources/*" element={<Resources />} />
         
         {/* Legacy routes - redirect to new SOLAR structure */}

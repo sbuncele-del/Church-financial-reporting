@@ -8,7 +8,7 @@ import {
   HomeIcon, ArrowTrendingUpIcon, ArrowTrendingDownIcon, ChartBarIcon, Cog6ToothIcon,
   ArrowRightOnRectangleIcon, Bars3Icon, XMarkIcon, ChevronDownIcon, CurrencyDollarIcon,
   DocumentChartBarIcon, ClipboardDocumentListIcon, GlobeAltIcon, BuildingLibraryIcon, UsersIcon, QuestionMarkCircleIcon, Squares2X2Icon,
-  BuildingOffice2Icon,
+  BuildingOffice2Icon, DocumentCheckIcon,
 } from '@heroicons/react/24/outline';
 
 const FINANCIAL_PATH = '/solar/resources/financial';
@@ -18,6 +18,7 @@ const FINANCE_LINKS = [
   { name: 'Expenses', href: FINANCIAL_PATH + '/expenses', icon: ArrowTrendingDownIcon },
   { name: 'Budget', href: FINANCIAL_PATH + '/budget', icon: ChartBarIcon },
   { name: 'Reports', href: FINANCIAL_PATH + '/reports', icon: DocumentChartBarIcon },
+  { name: 'Reconciliation', href: FINANCIAL_PATH + '/reconciliation', icon: DocumentCheckIcon },
 ];
 const ADMIN_LINKS = [
   { name: 'Users', href: '/settings/users', icon: UsersIcon, adminOnly: true },

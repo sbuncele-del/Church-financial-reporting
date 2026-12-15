@@ -626,6 +626,72 @@ def init_db():
             UPDATE users SET role = 'ops_member'      WHERE role = 'member'
         """)
 
+        # ── Dual-control workflow columns ─────────────────────────────────────
+        for col, coltype in [
+            ('captured_by',  'INTEGER REFERENCES users(id)'),
+            ('reviewed_by',  'INTEGER REFERENCES users(id)'),
+            ('reviewed_at',  'TIMESTAMP'),
+            ('review_note',  'TEXT'),
+            ('status',       "VARCHAR(20) DEFAULT 'pending_review'"),
+            ('recon_id',     'INTEGER'),
+        ]:
+            cur.execute(f"ALTER TABLE income_entries ADD COLUMN IF NOT EXISTS {col} {coltype}")
+        for col, coltype in [
+            ('captured_by',  'INTEGER REFERENCES users(id)'),
+            ('reviewed_by',  'INTEGER REFERENCES users(id)'),
+            ('reviewed_at',  'TIMESTAMP'),
+            ('review_note',  'TEXT'),
+            ('status',       "VARCHAR(20) DEFAULT 'confirmed'"),
+        ]:
+            cur.execute(f"ALTER TABLE expense_entries ADD COLUMN IF NOT EXISTS {col} {coltype}")
+
+        # ── Bank entries table ─────────────────────────────────────────────────
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS bank_entries (
+                id SERIAL PRIMARY KEY,
+                church_id INTEGER REFERENCES churches(id),
+                date DATE NOT NULL,
+                description TEXT,
+                amount DECIMAL(12,2) NOT NULL,
+                reference VARCHAR(100),
+                entry_type VARCHAR(20) DEFAULT 'deposit',
+                recon_id INTEGER,
+                created_by INTEGER REFERENCES users(id),
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        """)
+
+        # ── Reconciliations table ──────────────────────────────────────────────
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS reconciliations (
+                id SERIAL PRIMARY KEY,
+                church_id INTEGER REFERENCES churches(id),
+                period_start DATE NOT NULL,
+                period_end DATE NOT NULL,
+                total_captured DECIMAL(12,2) DEFAULT 0,
+                total_bank DECIMAL(12,2) DEFAULT 0,
+                difference DECIMAL(12,2) DEFAULT 0,
+                status VARCHAR(30) DEFAULT 'draft',
+                notes TEXT,
+                created_by INTEGER REFERENCES users(id),
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        """)
+
+        # ── Recon sign-offs table ──────────────────────────────────────────────
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS recon_sign_offs (
+                id SERIAL PRIMARY KEY,
+                recon_id INTEGER REFERENCES reconciliations(id) ON DELETE CASCADE,
+                user_id INTEGER REFERENCES users(id),
+                level VARCHAR(20) NOT NULL,
+                note TEXT,
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        """)
+        cur.execute("ALTER TABLE bank_entries ADD COLUMN IF NOT EXISTS recon_id INTEGER REFERENCES reconciliations(id)")
+        cur.execute("ALTER TABLE income_entries ADD COLUMN IF NOT EXISTS recon_id INTEGER REFERENCES reconciliations(id)" )
+
         conn.commit()
         return True
     except Exception as e:
@@ -1681,6 +1747,177 @@ class handler(BaseHTTPRequestHandler):
                     result.append(budget)
                 self.send_json(result)
 
+            # Finance - Income list (real DB)
+            elif path == '/api/v1/finance/income':
+                church_id = query.get('church_id', [None])[0]
+                if not church_id:
+                    self.send_json({"error": "church_id is required"}, 400)
+                else:
+                    from datetime import date as dt
+                    start_date = query.get('start_date', [None])[0] or dt.today().replace(day=1).isoformat()
+                    end_date   = query.get('end_date',   [None])[0] or dt.today().isoformat()
+                    status_f   = query.get('status',     [None])[0]
+                    sql = """
+                        SELECT ie.id, ie.amount, ie.date, ie.payment_method, ie.description,
+                               ie.is_anonymous, ie.reference_number, ie.category_id,
+                               ie.status, ie.captured_by, ie.reviewed_by, ie.reviewed_at, ie.review_note,
+                               ie.recon_id,
+                               ic.name AS category_name,
+                               u1.first_name || ' ' || u1.last_name AS captured_by_name,
+                               u2.first_name || ' ' || u2.last_name AS reviewed_by_name,
+                               ie.created_at
+                        FROM income_entries ie
+                        LEFT JOIN income_categories ic ON ie.category_id = ic.id
+                        LEFT JOIN users u1 ON ie.captured_by = u1.id
+                        LEFT JOIN users u2 ON ie.reviewed_by = u2.id
+                        WHERE ie.church_id=%s AND ie.date>=%s AND ie.date<=%s
+                    """
+                    params = [church_id, start_date, end_date]
+                    if status_f:
+                        sql += " AND ie.status=%s"; params.append(status_f)
+                    sql += " ORDER BY ie.date DESC, ie.created_at DESC"
+                    cur.execute(sql, params)
+                    rows = [dict(r) for r in cur.fetchall()]
+                    total_amount = sum(float(r['amount']) for r in rows)
+                    self.send_json({
+                        "incomes": rows, "total": len(rows),
+                        "total_amount": total_amount, "page": 1, "per_page": 50
+                    })
+
+            # Finance - Income pending review queue
+            elif path == '/api/v1/finance/income/pending-review':
+                auth_user = self.get_auth_user()
+                if not auth_user or not auth_user.get('church_id'):
+                    self.send_json({"error": "Authentication required"}, 401)
+                else:
+                    cur.execute("""
+                        SELECT ie.id, ie.amount, ie.date, ie.payment_method,
+                               ie.description, ie.reference_number, ie.status,
+                               ie.captured_by, ie.created_at,
+                               ic.name AS category_name,
+                               u1.first_name || ' ' || u1.last_name AS captured_by_name
+                        FROM income_entries ie
+                        LEFT JOIN income_categories ic ON ie.category_id = ic.id
+                        LEFT JOIN users u1 ON ie.captured_by = u1.id
+                        WHERE ie.church_id=%s AND ie.status='pending_review'
+                        ORDER BY ie.date DESC, ie.created_at DESC
+                    """, (auth_user['church_id'],))
+                    self.send_json([dict(r) for r in cur.fetchall()])
+
+            # Finance - Expenses list (real DB)
+            elif path == '/api/v1/finance/expenses':
+                church_id = query.get('church_id', [None])[0]
+                if not church_id:
+                    self.send_json({"error": "church_id is required"}, 400)
+                else:
+                    from datetime import date as dt
+                    start_date = query.get('start_date', [None])[0] or dt.today().replace(day=1).isoformat()
+                    end_date   = query.get('end_date',   [None])[0] or dt.today().isoformat()
+                    cur.execute("""
+                        SELECT ee.id, ee.amount, ee.date, ee.payment_method, ee.vendor,
+                               ee.description, ee.reference_number, ee.invoice_number, ee.category_id,
+                               ee.status, ee.captured_by, ee.reviewed_by, ee.reviewed_at,
+                               ec.name AS category_name,
+                               u1.first_name || ' ' || u1.last_name AS captured_by_name,
+                               u2.first_name || ' ' || u2.last_name AS reviewed_by_name,
+                               ee.created_at
+                        FROM expense_entries ee
+                        LEFT JOIN expense_categories ec ON ee.category_id = ec.id
+                        LEFT JOIN users u1 ON ee.captured_by = u1.id
+                        LEFT JOIN users u2 ON ee.reviewed_by = u2.id
+                        WHERE ee.church_id=%s AND ee.date>=%s AND ee.date<=%s
+                        ORDER BY ee.date DESC, ee.created_at DESC
+                    """, (church_id, start_date, end_date))
+                    rows = [dict(r) for r in cur.fetchall()]
+                    total_amount = sum(float(r['amount']) for r in rows)
+                    self.send_json({
+                        "expenses": rows, "total": len(rows),
+                        "total_amount": total_amount, "page": 1, "per_page": 50
+                    })
+
+            # Finance - Bank entries list
+            elif path == '/api/v1/finance/bank-entries':
+                church_id = query.get('church_id', [None])[0]
+                if not church_id:
+                    self.send_json({"error": "church_id is required"}, 400)
+                else:
+                    from datetime import date as dt
+                    start_date = query.get('start_date', [None])[0] or dt.today().replace(day=1).isoformat()
+                    end_date   = query.get('end_date',   [None])[0] or dt.today().isoformat()
+                    cur.execute("""
+                        SELECT * FROM bank_entries
+                        WHERE church_id=%s AND date>=%s AND date<=%s
+                        ORDER BY date DESC
+                    """, (church_id, start_date, end_date))
+                    self.send_json([dict(r) for r in cur.fetchall()])
+
+            # Finance - Reconciliations list
+            elif path == '/api/v1/finance/reconciliations':
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                else:
+                    role = auth_user.get('role', '')
+                    if role in ('apostle', 'global_admin', 'global_member', 'operator', 'super_admin'):
+                        cur.execute("""
+                            SELECT r.*, c.name AS church_name
+                            FROM reconciliations r JOIN churches c ON r.church_id=c.id
+                            ORDER BY r.period_end DESC
+                        """)
+                    elif role in ('national_admin', 'national_member'):
+                        ou_id = auth_user.get('org_unit_id')
+                        cur.execute("""
+                            SELECT r.*, c.name AS church_name
+                            FROM reconciliations r
+                            JOIN churches c ON r.church_id=c.id
+                            JOIN org_units ou ON c.org_unit_id=ou.id
+                            WHERE ou.parent_id=%s OR ou.id=%s
+                            ORDER BY r.period_end DESC
+                        """, (ou_id, ou_id))
+                    else:
+                        cur.execute("""
+                            SELECT r.*, c.name AS church_name
+                            FROM reconciliations r JOIN churches c ON r.church_id=c.id
+                            WHERE r.church_id=%s
+                            ORDER BY r.period_end DESC
+                        """, (auth_user.get('church_id'),))
+                    self.send_json([dict(r) for r in cur.fetchall()])
+
+            # Finance - Single reconciliation detail
+            elif re.match(r'^/api/v1/finance/reconciliations/\d+$', path):
+                recon_id = path.split('/')[-1]
+                cur.execute("""
+                    SELECT r.*, c.name AS church_name
+                    FROM reconciliations r JOIN churches c ON r.church_id=c.id
+                    WHERE r.id=%s
+                """, (recon_id,))
+                recon = cur.fetchone()
+                if not recon:
+                    self.send_json({"error": "Reconciliation not found"}, 404)
+                else:
+                    rd = dict(recon)
+                    cur.execute("""
+                        SELECT rs.*, u.first_name || ' ' || u.last_name AS signed_by_name
+                        FROM recon_sign_offs rs JOIN users u ON rs.user_id=u.id
+                        WHERE rs.recon_id=%s ORDER BY rs.created_at
+                    """, (recon_id,))
+                    rd['sign_offs'] = [dict(r) for r in cur.fetchall()]
+                    cur.execute("""
+                        SELECT ie.id, ie.amount, ie.date, ie.description, ie.payment_method,
+                               ie.status, ic.name AS category_name
+                        FROM income_entries ie
+                        LEFT JOIN income_categories ic ON ie.category_id=ic.id
+                        WHERE ie.recon_id=%s ORDER BY ie.date
+                    """, (recon_id,))
+                    rd['income_entries'] = [dict(r) for r in cur.fetchall()]
+                    cur.execute("""
+                        SELECT * FROM bank_entries
+                        WHERE church_id=%s AND date>=%s AND date<=%s
+                        ORDER BY date
+                    """, (rd['church_id'], rd['period_start'], rd['period_end']))
+                    rd['bank_entries'] = [dict(r) for r in cur.fetchall()]
+                    self.send_json(rd)
+
             # Finance - Single budget
             elif '/api/v1/finance/budgets/' in path and path.split('/')[-1].isdigit():
                 budget_id = path.split('/')[-1]
@@ -2169,6 +2406,225 @@ class handler(BaseHTTPRequestHandler):
                 conn.commit()
                 budget['items'] = budget_items
                 self.send_json(budget, 201)
+
+            # Create income entry with dual-control workflow
+            elif path == '/api/v1/finance/income':
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                elif auth_user.get('role') not in ('admin', 'council_admin', 'ops_finance', 'finance'):
+                    self.send_json({"error": "Finance access required"}, 403)
+                else:
+                    church_id = data.get('church_id') or auth_user.get('church_id')
+                    amount    = data.get('amount')
+                    date_val  = data.get('date')
+                    if not all([church_id, amount, date_val]):
+                        self.send_json({"error": "church_id, amount, and date are required"}, 400)
+                    else:
+                        cur.execute("""
+                            INSERT INTO income_entries
+                                (church_id, category_id, amount, date, payment_method,
+                                 description, reference_number, is_anonymous, member_id,
+                                 captured_by, status)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending_review')
+                            RETURNING *
+                        """, (
+                            church_id, data.get('category_id'), float(amount), date_val,
+                            data.get('payment_method', 'cash'),
+                            data.get('description', ''), data.get('reference_number', ''),
+                            data.get('is_anonymous', False), data.get('member_id'),
+                            auth_user['id'],
+                        ))
+                        entry = dict(cur.fetchone())
+                        if entry.get('category_id'):
+                            cur.execute("SELECT name FROM income_categories WHERE id=%s", (entry['category_id'],))
+                            cat = cur.fetchone()
+                            entry['category_name'] = cat['name'] if cat else None
+                        entry['captured_by_name'] = f"{auth_user.get('first_name','')} {auth_user.get('last_name','')}".strip()
+                        conn.commit()
+                        self.send_json(entry, 201)
+
+            # Review income entry (confirm or dispute)
+            elif re.match(r'^/api/v1/finance/income/\d+/review$', path):
+                income_id = path.split('/')[-2]
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                elif auth_user.get('role') not in ('admin', 'council_admin', 'ops_finance', 'finance'):
+                    self.send_json({"error": "Finance access required"}, 403)
+                else:
+                    cur.execute("SELECT * FROM income_entries WHERE id=%s", (income_id,))
+                    entry = cur.fetchone()
+                    if not entry:
+                        self.send_json({"error": "Entry not found"}, 404)
+                    elif entry['status'] != 'pending_review':
+                        self.send_json({"error": f"Entry is already {entry['status']}"}, 400)
+                    elif entry['captured_by'] == auth_user['id']:
+                        self.send_json({"error": "You cannot review your own entry"}, 403)
+                    else:
+                        action = data.get('action', 'confirm')
+                        new_status = 'confirmed' if action == 'confirm' else 'disputed'
+                        cur.execute("""
+                            UPDATE income_entries
+                            SET reviewed_by=%s, reviewed_at=NOW(), status=%s, review_note=%s
+                            WHERE id=%s RETURNING *
+                        """, (auth_user['id'], new_status, data.get('note', ''), income_id))
+                        updated = dict(cur.fetchone())
+                        conn.commit()
+                        self.send_json(updated)
+
+            # Create expense entry with workflow
+            elif path == '/api/v1/finance/expenses':
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                elif auth_user.get('role') not in ('admin', 'council_admin', 'ops_finance', 'finance'):
+                    self.send_json({"error": "Finance access required"}, 403)
+                else:
+                    church_id = data.get('church_id') or auth_user.get('church_id')
+                    amount    = data.get('amount')
+                    date_val  = data.get('date')
+                    if not all([church_id, amount, date_val]):
+                        self.send_json({"error": "church_id, amount, and date are required"}, 400)
+                    else:
+                        cur.execute("""
+                            INSERT INTO expense_entries
+                                (church_id, category_id, amount, date, payment_method,
+                                 payee_name, vendor, description, reference_number, invoice_number,
+                                 captured_by, status)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending_review')
+                            RETURNING *
+                        """, (
+                            church_id, data.get('category_id'), float(amount), date_val,
+                            data.get('payment_method', 'cash'),
+                            data.get('payee_name', ''), data.get('vendor', ''),
+                            data.get('description', ''), data.get('reference_number', ''),
+                            data.get('invoice_number', ''), auth_user['id'],
+                        ))
+                        entry = dict(cur.fetchone())
+                        if entry.get('category_id'):
+                            cur.execute("SELECT name FROM expense_categories WHERE id=%s", (entry['category_id'],))
+                            cat = cur.fetchone()
+                            entry['category_name'] = cat['name'] if cat else None
+                        conn.commit()
+                        self.send_json(entry, 201)
+
+            # Add bank statement entry
+            elif path == '/api/v1/finance/bank-entries':
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                elif auth_user.get('role') not in ('admin', 'council_admin', 'ops_finance', 'finance'):
+                    self.send_json({"error": "Finance access required"}, 403)
+                else:
+                    church_id = data.get('church_id') or auth_user.get('church_id')
+                    amount    = data.get('amount')
+                    date_val  = data.get('date')
+                    if not all([church_id, amount, date_val]):
+                        self.send_json({"error": "church_id, amount, and date are required"}, 400)
+                    else:
+                        cur.execute("""
+                            INSERT INTO bank_entries
+                                (church_id, date, description, amount, reference, entry_type, created_by)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s)
+                            RETURNING *
+                        """, (
+                            church_id, date_val,
+                            data.get('description', ''), float(amount),
+                            data.get('reference', ''),
+                            data.get('entry_type', 'deposit'),
+                            auth_user['id'],
+                        ))
+                        entry = dict(cur.fetchone())
+                        conn.commit()
+                        self.send_json(entry, 201)
+
+            # Create reconciliation for a period
+            elif path == '/api/v1/finance/reconciliations':
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                elif auth_user.get('role') not in ('admin', 'council_admin', 'ops_finance', 'finance'):
+                    self.send_json({"error": "Finance access required"}, 403)
+                else:
+                    church_id    = data.get('church_id') or auth_user.get('church_id')
+                    period_start = data.get('period_start')
+                    period_end   = data.get('period_end')
+                    if not all([church_id, period_start, period_end]):
+                        self.send_json({"error": "church_id, period_start, and period_end are required"}, 400)
+                    else:
+                        cur.execute("""
+                            SELECT COALESCE(SUM(amount),0) AS total FROM income_entries
+                            WHERE church_id=%s AND date>=%s AND date<=%s AND status='confirmed'
+                        """, (church_id, period_start, period_end))
+                        total_captured = float(cur.fetchone()['total'])
+                        cur.execute("""
+                            SELECT COALESCE(SUM(amount),0) AS total FROM bank_entries
+                            WHERE church_id=%s AND date>=%s AND date<=%s AND entry_type='deposit'
+                        """, (church_id, period_start, period_end))
+                        total_bank = float(cur.fetchone()['total'])
+                        difference = total_captured - total_bank
+                        cur.execute("""
+                            INSERT INTO reconciliations
+                                (church_id, period_start, period_end, total_captured, total_bank,
+                                 difference, status, notes, created_by)
+                            VALUES (%s,%s,%s,%s,%s,%s,'draft',%s,%s)
+                            RETURNING *
+                        """, (church_id, period_start, period_end, total_captured, total_bank,
+                              difference, data.get('notes', ''), auth_user['id']))
+                        recon = dict(cur.fetchone())
+                        cur.execute("""
+                            UPDATE income_entries SET recon_id=%s
+                            WHERE church_id=%s AND date>=%s AND date<=%s
+                              AND status='confirmed' AND recon_id IS NULL
+                        """, (recon['id'], church_id, period_start, period_end))
+                        conn.commit()
+                        self.send_json(recon, 201)
+
+            # Sign off on a reconciliation
+            elif re.match(r'^/api/v1/finance/reconciliations/\d+/sign$', path):
+                recon_id  = path.split('/')[-2]
+                auth_user = self.get_auth_user()
+                if not auth_user:
+                    self.send_json({"error": "Authentication required"}, 401)
+                else:
+                    SIGN_LEVELS = {
+                        'council_admin': 'branch', 'admin': 'branch',
+                        'national_admin': 'national',
+                        'global_admin': 'global',
+                        'apostle': 'apostle',
+                    }
+                    sign_level = SIGN_LEVELS.get(auth_user.get('role', ''))
+                    if not sign_level:
+                        self.send_json({"error": "Your role cannot sign off reconciliations"}, 403)
+                    else:
+                        cur.execute("SELECT * FROM reconciliations WHERE id=%s", (recon_id,))
+                        recon = cur.fetchone()
+                        if not recon:
+                            self.send_json({"error": "Reconciliation not found"}, 404)
+                        else:
+                            cur.execute(
+                                "SELECT id FROM recon_sign_offs WHERE recon_id=%s AND level=%s",
+                                (recon_id, sign_level)
+                            )
+                            if cur.fetchone():
+                                self.send_json({"error": f"Already signed off at {sign_level} level"}, 400)
+                            else:
+                                cur.execute("""
+                                    INSERT INTO recon_sign_offs (recon_id, user_id, level, note)
+                                    VALUES (%s,%s,%s,%s) RETURNING *
+                                """, (recon_id, auth_user['id'], sign_level, data.get('note', '')))
+                                sign_off = dict(cur.fetchone())
+                                STATUS_MAP = {
+                                    'branch': 'branch_signed', 'national': 'national_signed',
+                                    'global': 'global_signed',  'apostle': 'apostle_signed',
+                                }
+                                cur.execute(
+                                    "UPDATE reconciliations SET status=%s WHERE id=%s",
+                                    (STATUS_MAP[sign_level], recon_id)
+                                )
+                                conn.commit()
+                                self.send_json(sign_off, 201)
 
             # Add budget item
             elif '/api/v1/finance/budgets/' in path and path.endswith('/items'):
