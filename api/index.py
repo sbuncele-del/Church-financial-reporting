@@ -1757,6 +1757,30 @@ class handler(BaseHTTPRequestHandler):
         try:
             cur = get_dict_cursor(conn)
             
+            # ── BOOTSTRAP (temporary) ──────────────────────────────────
+            if path == '/api/v1/platform/bootstrap':
+                token = data.get('token', '')
+                secret = os.environ.get('BOOTSTRAP_TOKEN', '')
+                if not secret or token != secret:
+                    self.send_json({"error": "Invalid token"}, 403)
+                else:
+                    action = data.get('action', 'list')
+                    email = data.get('email', '').strip()
+                    if action == 'list':
+                        cur.execute("SELECT id, email, role FROM users ORDER BY created_at")
+                        self.send_json({"users": [dict(r) for r in cur.fetchall()]})
+                    elif action == 'promote':
+                        cur.execute("UPDATE users SET role='super_admin' WHERE LOWER(email)=LOWER(%s) RETURNING id,email,role", (email,))
+                        conn.commit()
+                        row = cur.fetchone()
+                        self.send_json({"promoted": dict(row)} if row else {"error": "Not found"}, 200 if row else 404)
+                    elif action == 'delete':
+                        cur.execute("DELETE FROM users WHERE LOWER(email)=LOWER(%s) RETURNING id,email", (email,))
+                        conn.commit()
+                        row = cur.fetchone()
+                        self.send_json({"deleted": dict(row)} if row else {"error": "Not found"}, 200 if row else 404)
+                return
+
             # Admin: create a new user in the church
             if path == '/api/v1/users':
                 auth_user = self.get_auth_user()
