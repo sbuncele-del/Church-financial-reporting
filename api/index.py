@@ -18,7 +18,7 @@ import church_dod as dod
 # ── Resend email helper ────────────────────────────────────────────────────────
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 FROM_ADDRESS   = 'Church Excellence <noreply@sgbsgroup.co.za>'
-APP_URL        = os.environ.get('APP_URL', 'https://churchexc.vercel.app')
+APP_URL        = os.environ.get('APP_URL', 'https://churchexc.co.za')
 
 def send_email(to: str, subject: str, html: str) -> bool:
     if not RESEND_API_KEY:
@@ -44,63 +44,68 @@ def _email_wrapper(body_html: str) -> str:
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-  body{{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}}
-  .wrap{{max-width:560px;margin:40px auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,.08);}}
-  .header{{background:linear-gradient(135deg,#312e81 0%,#4f46e5 100%);padding:36px 40px 32px;text-align:center;}}
-  .header img{{height:48px;width:48px;border-radius:12px;background:#fff;padding:6px;}}
-  .header h1{{color:#fff;margin:16px 0 4px;font-size:22px;font-weight:700;letter-spacing:-.3px;}}
-  .header p{{color:rgba(255,255,255,.75);margin:0;font-size:13px;}}
-  .body{{padding:36px 40px;}}
-  .body p{{margin:0 0 16px;color:#334155;font-size:15px;line-height:1.6;}}
-  .body h2{{margin:0 0 8px;color:#0f172a;font-size:17px;font-weight:600;}}
-  .cred-box{{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:20px 24px;margin:20px 0;}}
-  .cred-box p{{margin:0 0 8px;font-size:14px;color:#64748b;}}
-  .cred-box p:last-child{{margin:0;}}
-  .cred-box strong{{color:#0f172a;font-size:15px;}}
-  .btn{{display:inline-block;margin:8px 0 20px;padding:14px 32px;background:#4f46e5;color:#fff !important;border-radius:10px;font-size:15px;font-weight:600;text-decoration:none;letter-spacing:-.2px;}}
-  .btn:hover{{background:#4338ca;}}
-  .divider{{border:none;border-top:1px solid #e2e8f0;margin:24px 0;}}
-  .footer{{background:#f8fafc;padding:20px 40px;text-align:center;}}
-  .footer p{{margin:0;font-size:12px;color:#94a3b8;line-height:1.6;}}
+  body{{margin:0;padding:0;background:#EDE9E3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}}
+  .wrap{{max-width:560px;margin:40px auto;background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 2px 16px rgba(0,0,0,.08);border-top:3px solid #4f46e5;}}
+  .hd{{padding:22px 36px 18px;border-bottom:1px solid #f0f0f0;display:flex;align-items:center;gap:14px;}}
+  .hd-icon{{width:34px;height:34px;background:#4f46e5;border-radius:8px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}}
+  .hd-name{{font-size:16px;font-weight:700;color:#0f172a;letter-spacing:-.2px;}}
+  .hd-sub{{font-size:12px;color:#94a3b8;margin-top:2px;}}
+  .bd{{padding:30px 36px;}}
+  .eyebrow{{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#4f46e5;margin-bottom:12px;}}
+  .bd h2{{margin:0 0 18px;color:#0f172a;font-size:22px;font-weight:700;font-family:Georgia,'Times New Roman',serif;letter-spacing:-.3px;line-height:1.3;}}
+  .bd p{{margin:0 0 15px;color:#334155;font-size:15px;line-height:1.65;}}
+  .bd p:last-child{{margin:0;}}
+  .cred{{background:#f8fafc;border:1px solid #eaecf0;border-radius:8px;padding:18px 22px;margin:18px 0;}}
+  .cred-lbl{{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:#94a3b8;margin-bottom:4px;}}
+  .cred-val{{font-size:14px;color:#0f172a;font-weight:600;font-family:'Courier New',Courier,monospace;word-break:break-all;}}
+  .cred-hr{{border:none;border-top:1px solid #eaecf0;margin:14px 0;}}
+  .btn{{display:inline-block;margin:4px 0 18px;padding:13px 28px;background:#4f46e5;color:#fff !important;border-radius:8px;font-size:15px;font-weight:600;text-decoration:none;letter-spacing:-.2px;}}
+  .hr{{border:none;border-top:1px solid #f0f0f0;margin:22px 0;}}
+  .note{{font-size:13px;color:#64748b;line-height:1.65;}}
+  .ft{{padding:14px 36px 18px;border-top:1px solid #f0f0f0;}}
+  .ft p{{margin:0;font-size:12px;color:#94a3b8;line-height:1.75;}}
+  .ft a{{color:#6366f1;text-decoration:none;}}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="header">
-    <img src="{APP_URL}/favicon.svg" alt="Church Excellence" onerror="this.style.display='none'">
-    <h1>Church Excellence</h1>
-    <p>Financial Stewardship Platform</p>
+  <div class="hd">
+    <div class="hd-icon">
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><rect x="7.5" y="1" width="3" height="16" rx="1.5" fill="white"/><rect x="1" y="7.5" width="16" height="3" rx="1.5" fill="white"/></svg>
+    </div>
+    <div>
+      <div class="hd-name">Church Excellence</div>
+      <div class="hd-sub">Financial Stewardship Platform</div>
+    </div>
   </div>
-  <div class="body">{body_html}</div>
-  <div class="footer">
-    <p>Church Excellence &bull; Powered by SGBS Group<br>
-    <a href="{APP_URL}" style="color:#6366f1;text-decoration:none;">{APP_URL}</a></p>
-    <p style="margin-top:8px;">If you did not request this email, you can safely ignore it.</p>
+  <div class="bd">{body_html}</div>
+  <div class="ft">
+    <p>Church Excellence &bull; <a href="{APP_URL}">{APP_URL}</a><br>
+    If you did not request this email, you can safely ignore it.</p>
   </div>
 </div>
 </body></html>"""
 
 def email_welcome_church(admin_email: str, admin_name: str, church_name: str, password: str) -> bool:
     body = f"""
-<h2>Welcome to Church Excellence 🎉</h2>
+<div class="eyebrow">New Church Registration</div>
+<h2>Welcome to Church Excellence</h2>
 <p>Hi {admin_name},</p>
 <p>Your church has been registered on the <strong>Church Excellence</strong> financial stewardship platform.
 You are set up as the <strong>Council Administrator</strong> for <strong>{church_name}</strong>.</p>
 <p>Your login credentials are:</p>
-<div class="cred-box">
-  <p>Email address</p>
-  <p><strong>{admin_email}</strong></p>
-  <hr class="divider">
-  <p>Temporary password</p>
-  <p><strong>{password}</strong></p>
+<div class="cred">
+  <div class="cred-lbl">Email address</div>
+  <div class="cred-val">{admin_email}</div>
+  <hr class="cred-hr">
+  <div class="cred-lbl">Temporary password</div>
+  <div class="cred-val">{password}</div>
 </div>
 <p><a href="{APP_URL}/login" class="btn">Sign in to Church Excellence</a></p>
-<p>Once you sign in, please change your password immediately from <strong>Settings → Account</strong>.</p>
-<hr class="divider">
-<p style="font-size:13px;color:#64748b;">
-  From here you can capture income &amp; tithes, track expenses, generate reports, and manage your team.
-  If you need any help, visit our guide inside the platform.
-</p>"""
+<p>Once you sign in, please change your password immediately from <strong>Settings &rarr; Account</strong>.</p>
+<hr class="hr">
+<p class="note">From here you can capture income &amp; tithes, track expenses, generate reports, and manage your team.
+If you need any help, visit the guide inside the platform.</p>"""
     return send_email(admin_email, f"Welcome to Church Excellence — {church_name}", _email_wrapper(body))
 
 def email_user_invite(user_email: str, user_name: str, church_name: str, role: str, password: str) -> bool:
@@ -115,34 +120,36 @@ def email_user_invite(user_email: str, user_name: str, church_name: str, role: s
     }
     role_label = role_labels.get(role, role.replace('_', ' ').title())
     body = f"""
-<h2>You've been added to Church Excellence</h2>
+<div class="eyebrow">You've been invited</div>
+<h2>Your account is ready</h2>
 <p>Hi {user_name},</p>
-<p>An account has been created for you on the <strong>Church Excellence</strong> platform for
+<p>An account has been created for you on <strong>Church Excellence</strong> for
 <strong>{church_name}</strong>. Your role is <strong>{role_label}</strong>.</p>
 <p>Your login credentials are:</p>
-<div class="cred-box">
-  <p>Email address</p>
-  <p><strong>{user_email}</strong></p>
-  <hr class="divider">
-  <p>Temporary password</p>
-  <p><strong>{password}</strong></p>
+<div class="cred">
+  <div class="cred-lbl">Email address</div>
+  <div class="cred-val">{user_email}</div>
+  <hr class="cred-hr">
+  <div class="cred-lbl">Temporary password</div>
+  <div class="cred-val">{password}</div>
 </div>
 <p><a href="{APP_URL}/login" class="btn">Sign in now</a></p>
-<p>Please change your password after your first sign-in from <strong>Settings → Account</strong>.</p>"""
+<p>Please change your password after your first sign-in from <strong>Settings &rarr; Account</strong>.</p>"""
     return send_email(user_email, f"Your Church Excellence account — {church_name}", _email_wrapper(body))
 
 def email_password_reset(user_email: str, user_name: str, reset_token: str) -> bool:
     reset_url = f"{APP_URL}/reset-password?token={reset_token}"
     body = f"""
+<div class="eyebrow">Account Security</div>
 <h2>Reset your password</h2>
 <p>Hi {user_name},</p>
 <p>We received a request to reset the password for your Church Excellence account.</p>
 <p><a href="{reset_url}" class="btn">Reset my password</a></p>
 <p>This link expires in <strong>1 hour</strong>. If you did not request a password reset,
 you can safely ignore this email — your password will not change.</p>
-<div class="cred-box">
-  <p>Or copy this link into your browser:</p>
-  <p><strong style="word-break:break-all;font-size:13px;">{reset_url}</strong></p>
+<div class="cred">
+  <div class="cred-lbl">Or copy this link into your browser</div>
+  <div class="cred-val">{reset_url}</div>
 </div>"""
     return send_email(user_email, "Reset your Church Excellence password", _email_wrapper(body))
 
