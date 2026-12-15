@@ -1757,32 +1757,6 @@ class handler(BaseHTTPRequestHandler):
         try:
             cur = get_dict_cursor(conn)
 
-            # ── BOOTSTRAP: fix branch names + Thembelihle role ──────────────
-            if path == '/api/v1/platform/bootstrap':
-                token = data.get('token', '')
-                secret = os.environ.get('BOOTSTRAP_TOKEN', '')
-                if not secret or token != secret:
-                    self.send_json({"error": "Invalid token"}, 403)
-                    return
-                renames = [
-                    ('Kingdom Embassy (Hakhensa)', 'Place of Wealth'),
-                    ('Place of Wealth Centre',     'Lusikisiki'),
-                ]
-                for old, new in renames:
-                    cur.execute("UPDATE org_units SET name=%s WHERE name=%s", (new, old))
-                    cur.execute("UPDATE churches  SET name=%s WHERE name=%s", (new, old))
-                cur.execute("UPDATE users SET role='ops_finance' WHERE LOWER(email)='manager@kingdomembassyms.co.za'")
-                conn.commit()
-                cur.execute("SELECT id, name, type FROM org_units WHERE name IN ('Place of Wealth','Lusikisiki')")
-                ous = [dict(r) for r in cur.fetchall()]
-                cur.execute("SELECT id, name FROM churches WHERE name IN ('Place of Wealth','Lusikisiki')")
-                chs = [dict(r) for r in cur.fetchall()]
-                cur.execute("SELECT id, email, role FROM users WHERE LOWER(email)='manager@kingdomembassyms.co.za'")
-                u = cur.fetchone()
-                self.send_json({"org_units": ous, "churches": chs, "thembelihle": dict(u) if u else None})
-                return
-            # ── END BOOTSTRAP ────────────────────────────────────────────────
-
             # Admin: create a new user in the church
             if path == '/api/v1/users':
                 auth_user = self.get_auth_user()
